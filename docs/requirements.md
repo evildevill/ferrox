@@ -26,6 +26,7 @@ Nautilus/Dolphin/Thunar, and rustyfiles users who move to Linux and expect the s
 - **FR-2** Dual pane per tab, with a switch-pane key and copy/move to the other pane.
 - **FR-3** History: back, forward, up; an address bar that shows a clickable breadcrumb and can be edited (`~` expands).
 - **FR-4** Sidebar: Home, XDG user folders, Trash, File system, bookmarks (add/remove), mounted devices with free space.
+- **FR-4a** Connected devices (phones over MTP/AFC, cameras, USB drives, memory cards, discs, network shares) appear in the sidebar whether mounted or not; clicking one mounts it if needed and opens it; it can be unmounted or ejected (refused while a file operation uses it); a pane on a device that disappears goes Home. Deleting on a phone, camera or share is permanent and the confirmation says so.
 - **FR-5** Views: Details (sortable columns: name, size, modified, kind, permissions) and Grid (thumbnails).
 - **FR-6** Sorting is natural (`file2` before `file10`), folders first (setting), click a heading to sort or reverse.
 - **FR-7** Hidden files toggle (`Ctrl+H`), remembered.

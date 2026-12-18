@@ -2,7 +2,7 @@
 //! they did into the undo journal.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use ferrox_core::undo::UndoStack;
@@ -19,6 +19,8 @@ pub struct Running {
     pub handle: JobHandle,
     origin: Origin,
     started: std::time::Instant,
+    /// The paths it reads or writes, to tell whether a device is in use.
+    touches: Vec<PathBuf>,
 }
 
 impl Running {
@@ -56,10 +58,17 @@ impl JobCenter {
         if empty {
             return;
         }
+        let touches = match &spec {
+            JobSpec::Transfer { pairs, .. } => pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect(),
+            JobSpec::Trash(v) | JobSpec::Restore(v) | JobSpec::Delete(v) => v.clone(),
+            JobSpec::Lock { paths, .. } | JobSpec::Unlock { paths, .. } => paths.clone(),
+            JobSpec::Create { path, .. } => vec![path.clone()],
+            JobSpec::EmptyTrash => Vec::new(),
+        };
         self.next_id += 1;
         let c = ctx.clone();
         let handle = jobs::start(self.next_id, spec, move || c.request_repaint());
-        self.running.push(Running { handle, origin, started: std::time::Instant::now() });
+        self.running.push(Running { handle, origin, started: std::time::Instant::now(), touches });
     }
 
     pub fn undo(&mut self, ctx: &egui::Context) -> Option<String> {
@@ -117,6 +126,11 @@ impl JobCenter {
             }
         }
         out
+    }
+
+    /// Whether a running job reads or writes anything under `root`.
+    pub fn busy_under(&self, root: &Path) -> bool {
+        self.running.iter().any(|r| r.touches.iter().any(|p| p.starts_with(root)))
     }
 
     pub fn busy(&self) -> bool {

@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/evildevill/ferrox"
 publish.workspace = true
 
 [[bin]]
@@ -22,3 +24,36 @@ zeroize.workspace = true
 log.workspace = true
 env_logger.workspace = true
 dirs.workspace = true
+
+# ── packages (built by .github/workflows/release.yml) ────────────────────────────────────────
+# The binary links only libc; the window's libraries (EGL/GL, xkbcommon, Wayland or X11) are
+# loaded when it starts, so they are listed here by hand.
+
+[package.metadata.deb]
+maintainer = "evildevill <evildevill@users.noreply.github.com>"
+copyright = "Ferrox contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+A fast file manager for Linux that never freezes: tabs, dual panes, details and grid views, \
+live search, phones and USB drives in the sidebar, and files locked with a PIN."""
+section = "utils"
+priority = "optional"
+depends = "$auto, libegl1, libgl1, libxkbcommon0"
+recommends = "libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxkbcommon-x11-0, libglib2.0-bin, gvfs, gvfs-backends, udisks2"
+assets = [
+    ["target/release/ferrox", "usr/bin/", "755"],
+    ["../../packaging/io.github.ferrox.Ferrox.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/io.github.ferrox.Ferrox.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../README.md", "usr/share/doc/ferrox/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+# Capabilities by library file, so the same package works on Fedora and openSUSE.
+requires = { "libEGL.so.1()(64bit)" = "*", "libxkbcommon.so.0()(64bit)" = "*" }
+assets = [
+    { source = "target/release/ferrox", dest = "/usr/bin/ferrox", mode = "755" },
+    { source = "../../packaging/io.github.ferrox.Ferrox.desktop", dest = "/usr/share/applications/io.github.ferrox.Ferrox.desktop", mode = "644" },
+    { source = "../../packaging/io.github.ferrox.Ferrox.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.ferrox.Ferrox.svg", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/ferrox/LICENSE", mode = "644", doc = true },
+    { source = "../../README.md", dest = "/usr/share/doc/ferrox/README.md", mode = "644", doc = true },
+]

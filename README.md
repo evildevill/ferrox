@@ -88,11 +88,28 @@ is an ordinary file or folder again.
 
 ## Install
 
+Download a package from [Releases](https://github.com/evildevill/ferrox/releases) (x86_64):
+
+| Distribution | File | Command |
+|---|---|---|
+| Debian, Ubuntu, Mint, Pop!_OS | `.deb` | `sudo apt install ./ferrox_*.deb` |
+| Fedora, RHEL, openSUSE | `.rpm` | `sudo dnf install ./ferrox-*.rpm` (openSUSE: `sudo zypper install ./ferrox-*.rpm`) |
+| Arch, Manjaro, EndeavourOS | `.pkg.tar.zst` | `sudo pacman -U ferrox-bin-*.pkg.tar.zst` |
+| Any (snapd) | `.snap` | `sudo snap install --classic --dangerous ferrox_*.snap` |
+| Any | `.AppImage` | `chmod +x Ferrox-*.AppImage && ./Ferrox-*.AppImage` |
+| Any | `.tar.gz` | unpack, then `./install.sh` (to `~/.local`, no root) |
+
+The latest release is the stable version; the *development build* pre-release follows every push to `main`.
+Packages are built by [.github/workflows/release.yml](.github/workflows/release.yml): bump the version in
+`Cargo.toml` and push to `main` to publish a new release.
+
+### From source
+
 You need Rust 1.95 or newer ([rustup.rs](https://rustup.rs)). No GTK, Qt or `-dev` packages are needed: the
 window talks to Wayland or X11 directly.
 
 ```sh
-git clone <this repository> ferrox && cd ferrox
+git clone https://github.com/evildevill/ferrox && cd ferrox
 ./packaging/install.sh            # builds, installs to ~/.local (binary, menu entry, icon)
 ./packaging/install.sh --uninstall
 ```

@@ -49,7 +49,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
 fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32, closable: bool) {
     let tab = &app.tabs[i];
     let active = i == app.active_tab;
-    let title = tab.panes.iter().map(|p| p.title()).collect::<Vec<_>>().join("  ·  ");
+    let title = tab.panes.iter().map(|p| app.pane_title(p)).collect::<Vec<_>>().join("  ·  ");
     let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_H), Sense::click());
     if active {
         theme::paint_lens(ui.painter(), rect, p, theme::RADIUS);

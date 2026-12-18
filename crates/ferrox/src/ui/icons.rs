@@ -37,6 +37,7 @@ pub enum Glyph {
     Sidebar,
     Search,
     Settings,
+    Palette,
     Terminal,
     Home,
     Desktop,
@@ -49,6 +50,8 @@ pub enum Glyph {
     Drive,
     Removable,
     Network,
+    Phone,
+    Camera,
     Star,
     Lock,
     Unlock,
@@ -119,6 +122,7 @@ fn svg(g: Glyph) -> &'static str {
         Sidebar => icon!("panel-left"),
         Search => icon!("search"),
         Settings => icon!("settings"),
+        Glyph::Palette => icon!("palette"),
         Terminal => icon!("square-terminal"),
         Home => icon!("house"),
         Desktop => icon!("monitor"),
@@ -130,6 +134,8 @@ fn svg(g: Glyph) -> &'static str {
         Drive => icon!("hard-drive"),
         Removable => icon!("usb"),
         Network => icon!("globe"),
+        Phone => icon!("smartphone"),
+        Camera => icon!("camera"),
         Star => icon!("star"),
         Lock => icon!("lock"),
         Unlock => icon!("lock-open"),
@@ -220,6 +226,19 @@ fn paint(painter: &egui::Painter, rect: Rect, glyph: Glyph, style: Style, color:
     let px = (side * painter.ctx().pixels_per_point()).round().clamp(8.0, 512.0) as u32;
     if let Some(tex) = texture(painter.ctx(), glyph, style, px) {
         painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
+    }
+}
+
+/// The symbol of a kind of connected device.
+pub fn device_glyph(kind: ferrox_fs::devices::DeviceKind) -> Glyph {
+    use ferrox_fs::devices::DeviceKind::*;
+    match kind {
+        Phone => Glyph::Phone,
+        Camera => Glyph::Camera,
+        Usb => Glyph::Removable,
+        Optical => Glyph::FileDisc,
+        Network => Glyph::Network,
+        Disk => Glyph::Drive,
     }
 }
 

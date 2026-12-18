@@ -1,0 +1,236 @@
+# Builds Ferrox's installable packages on every push to main and publishes them on GitHub:
+#
+#   push to main, version already released  → refresh the "Development build" pre-release (tag `dev`)
+#   push to main, new version in Cargo.toml  → publish release v<version>, tagged at that commit
+#   git push origin v0.2.0                   → publish release v0.2.0 (the tag must match Cargo.toml)
+#   Actions → Release → Run workflow         → build everything as artifacts, publish nothing
+#
+# Packages (x86_64): portable .tar.gz, .deb (Debian, Ubuntu, Mint…), .rpm (Fedora, openSUSE…),
+# AppImage (any distribution), .snap (classic), and an Arch Linux package. All of them carry the
+# one binary built in the first job, on the oldest supported Ubuntu, so it runs on older glibc too.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Releases are published one at a time, in push order.
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Binary, tarball, deb, rpm, AppImage
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version
+        id: version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "ferrox"))')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Ferrox $version"
+          # A tag must name the version being built, or the release would lie.
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the version in Cargo.toml (v$version)"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --locked -p ferrox
+
+      - name: Install packaging tools
+        run: cargo install --locked cargo-deb cargo-generate-rpm
+
+      - name: Pack
+        run: packaging/build-packages.sh "${{ steps.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-build
+          path: dist/*
+          if-no-files-found: error
+
+  snap:
+    name: Snap
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-build
+          path: dist
+
+      - name: Stage the snap
+        id: stage
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          tar -xzf "dist/ferrox-$VERSION-x86_64-linux.tar.gz" -C "$RUNNER_TEMP"
+          from="$RUNNER_TEMP/ferrox-$VERSION-x86_64-linux"
+          stage="$RUNNER_TEMP/snap-project"
+          mkdir -p "$stage/snap" "$stage/files/bin" "$stage/files/share/applications" "$stage/files/share/icons/hicolor/scalable/apps"
+          sed "s/@VERSION@/$VERSION/" packaging/snap/snapcraft.yaml > "$stage/snap/snapcraft.yaml"
+          install -m755 "$from/ferrox" "$stage/files/bin/ferrox"
+          install -m644 "$from/io.github.ferrox.Ferrox.desktop" "$stage/files/share/applications/"
+          install -m644 "$from/io.github.ferrox.Ferrox.svg" "$stage/files/share/icons/hicolor/scalable/apps/"
+          echo "dir=$stage" >> "$GITHUB_OUTPUT"
+
+      - uses: snapcore/action-build@v1
+        id: snapcraft
+        with:
+          path: ${{ steps.stage.outputs.dir }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-snap
+          path: ${{ steps.snapcraft.outputs.snap }}
+          if-no-files-found: error
+
+  arch:
+    name: Arch Linux package
+    needs: build
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-build
+          path: dist
+
+      - name: makepkg
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          tarball="ferrox-$VERSION-x86_64-linux.tar.gz"
+          sum="$(sha256sum "dist/$tarball" | cut -d' ' -f1)"
+          mkdir -p /tmp/pkg
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" packaging/arch/PKGBUILD > /tmp/pkg/PKGBUILD
+          cp "dist/$tarball" /tmp/pkg/
+          # makepkg refuses to run as root.
+          useradd -m builder
+          chown -R builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg && makepkg --nodeps --noconfirm'
+          mkdir -p out && cp /tmp/pkg/*.pkg.tar.zst out/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-arch
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [build, snap, arch]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Stable release or development build?
+        id: kind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"; kind=stable
+          elif gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            # This version is out already: these packages are a development build.
+            tag=dev; kind=dev
+          else
+            tag="v$VERSION"; kind=stable
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "Publishing $kind release $tag"
+
+      - name: Clear the previous development build
+        if: steps.kind.outputs.kind == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete dev --cleanup-tag --yes || true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          KIND: ${{ steps.kind.outputs.kind }}
+        run: |
+          set -eu
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          if [ "$KIND" = "dev" ]; then
+            printf '%s\n\n' "Development build of \`main\` at ${GITHUB_SHA::7}, replaced on every push. For a stable version, take the latest release." > release-notes.md
+          else
+            : > release-notes.md
+          fi
+          # This version's section of the changelog (falls back to "Unreleased").
+          python3 - "$VERSION" >> release-notes.md <<'PY'
+          import re, sys
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          version = sys.argv[1]
+          for heading in (rf"## \[?v?{re.escape(version)}\]?[^\n]*", r"## Unreleased[^\n]*"):
+              m = re.search(rf"^{heading}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+              if m:
+                  print(m.group(1).strip())
+                  break
+          PY
+          cat >> release-notes.md <<'MD'
+
+          ## Install
+
+          | Distribution | File | Command |
+          |---|---|---|
+          | Debian, Ubuntu, Mint, Pop!_OS | `.deb` | `sudo apt install ./ferrox_*.deb` |
+          | Fedora, RHEL, openSUSE | `.rpm` | `sudo dnf install ./ferrox-*.rpm` (openSUSE: `sudo zypper install ./ferrox-*.rpm`) |
+          | Arch, Manjaro, EndeavourOS | `.pkg.tar.zst` | `sudo pacman -U ferrox-bin-*.pkg.tar.zst` |
+          | Any (snapd) | `.snap` | `sudo snap install --classic --dangerous ferrox_*.snap` |
+          | Any | `.AppImage` | `chmod +x Ferrox-*.AppImage && ./Ferrox-*.AppImage` |
+          | Any | `.tar.gz` | unpack, then `./install.sh` (installs to `~/.local`, no root) |
+
+          Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.
+          MD
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.kind.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.kind.outputs.kind == 'dev' && 'Ferrox development build' || format('Ferrox {0}', needs.build.outputs.version) }}
+          body_path: release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          prerelease: ${{ steps.kind.outputs.kind == 'dev' || contains(steps.kind.outputs.tag, '-') }}
+          make_latest: ${{ steps.kind.outputs.kind == 'dev' && 'false' || 'true' }}

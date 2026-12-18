@@ -3,8 +3,9 @@
 //! - `FERROX_SCREENSHOT=out.png` saves the window once it has settled, then quits.
 //! - `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs those actions first.
 //! - `FERROX_SCREENSHOT_INPUT="right@560,246; move@600,300; type@notes; key@Enter; wait@800"` plays
-//!   input, one step per frame: a click (`click@x,y`, `right@x,y`), a pointer move, typed text, a key
-//!   press, or a pause in milliseconds.
+//!   input, one step per frame: a click (`click@x,y`, `right@x,y`), a press or release of the primary
+//!   button (`press@x,y`, `release@x,y`, for drags), a pointer move, typed text, a key press, or a
+//!   pause in milliseconds.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -17,6 +18,8 @@ use crate::actions::Action;
 enum Step {
     Move(Pos2),
     Click(Pos2, PointerButton),
+    /// The primary button pressed (`true`) or released at a point: with moves between, a drag.
+    Button(Pos2, bool),
     Type(String),
     Key(Key),
     Wait(Duration),
@@ -79,6 +82,10 @@ impl Shot {
                 e.push(Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE });
                 e.push(Event::PointerButton { pos, button, pressed: false, modifiers: Modifiers::NONE });
             }
+            Step::Button(pos, pressed) => {
+                e.push(Event::PointerMoved(pos));
+                e.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
             Step::Type(text) => e.push(Event::Text(text)),
             Step::Key(key) => {
                 for pressed in [true, false] {
@@ -127,6 +134,8 @@ fn parse(step: &str) -> Option<Step> {
         "move" => Step::Move(at()?),
         "click" => Step::Click(at()?, PointerButton::Primary),
         "right" => Step::Click(at()?, PointerButton::Secondary),
+        "press" => Step::Button(at()?, true),
+        "release" => Step::Button(at()?, false),
         "type" => Step::Type(arg.to_string()),
         "key" => Step::Key(Key::from_name(arg.trim())?),
         "wait" => Step::Wait(Duration::from_millis(arg.trim().parse().ok()?)),

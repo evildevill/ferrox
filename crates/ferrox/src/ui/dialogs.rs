@@ -9,12 +9,13 @@ use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText};
 use ferrox_core::pin::{self, Pin};
 use ferrox_core::rename::{CaseChange, RenameRule};
-use ferrox_core::{Entry, Location, Settings, Theme, ViewMode, format};
+use ferrox_core::{Entry, Location, format};
 use ferrox_fs::apps::{App, AppDb};
 use ferrox_fs::jobs::{JobSpec, Resolution, TransferMode};
 use ferrox_fs::props::{Owner, Totals};
 use zeroize::Zeroizing;
 
+use super::form;
 use super::preview::{self, Preview};
 use crate::actions::Action;
 use crate::app::{Cmd, FerroxApp};
@@ -210,7 +211,11 @@ pub fn show(app: &mut FerroxApp, ctx: &egui::Context) {
             app,
             ctx,
             &format!("Permanently delete {}?", describe(paths)),
-            "This can't be undone.",
+            if paths.iter().any(|p| ferrox_fs::devices::is_gvfs_path(p)) {
+                "Phones, cameras and network shares keep no Trash. This can't be undone."
+            } else {
+                "This can't be undone."
+            },
             "Delete",
             Cmd::Job(JobSpec::Delete(paths.clone())),
         ),
@@ -221,7 +226,7 @@ pub fn show(app: &mut FerroxApp, ctx: &egui::Context) {
         Dialog::OpenWith { paths, apps, all, show_all, filter } => open_with(app, ctx, paths, apps, all, show_all, filter),
         Dialog::QuickLook(p) => quick_look(app, ctx, p),
         Dialog::Palette { query, selected } => palette(app, ctx, query, selected),
-        Dialog::Settings => settings(app, ctx),
+        Dialog::Settings => super::settings::show(app, ctx),
         Dialog::Lock(form) => lock(app, ctx, form),
         Dialog::Unlock(form) => unlock(app, ctx, form),
     };
@@ -252,15 +257,23 @@ fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::
 fn buttons(ui: &mut egui::Ui, ok: &str, ok_enabled: bool) -> (bool, bool) {
     let mut out = (false, false);
     ui.add_space(8.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    footer(ui, |ui| {
         out.0 = ui.add_enabled(ok_enabled, primary(ui, ok)).clicked();
         out.1 = ui.button("Cancel").clicked();
     });
     out
 }
 
+/// A dialog's bottom row, laid right to left. Its height is fixed: a right-to-left layout centred
+/// vertically would otherwise stretch to all the height on offer, which in a dialog is its own size
+/// from the frame before, so a dialog that should shrink (after the interface size changes) never would.
+fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), add)
+}
+
 /// The dialog's main button, filled with the accent (Fluent's "accent button").
-fn primary(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
+pub(super) fn primary(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
     let p = super::theme::Palette::of(ui.ctx());
     let ink = if p.dark { egui::Color32::from_black_alpha(230) } else { egui::Color32::WHITE };
     egui::Button::new(RichText::new(text.to_string()).color(ink)).fill(p.accent).stroke(egui::Stroke::NONE).min_size(egui::vec2(88.0, 30.0))
@@ -566,96 +579,131 @@ fn conflict(app: &mut FerroxApp, ctx: &egui::Context) {
 
 fn properties(ctx: &egui::Context, p: &mut Props) -> bool {
     p.pump();
-    modal(ctx, "properties", 440.0, |ui| {
+    modal(ctx, "properties", 460.0, |ui| {
+        let pal = super::theme::Palette::of(ui.ctx());
         let single = p.paths.len() == 1;
-        let title = if single {
-            p.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
-        } else {
-            format!("{} items", p.paths.len())
-        };
-        ui.heading(title);
-        ui.add_space(6.0);
-        egui::Grid::new("props").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-            let entry = p.info.as_ref().and_then(|i| i.0.as_ref());
-            if single {
-                if let Some(e) = entry {
-                    ui.label("Kind");
-                    ui.label(e.file_kind.label());
-                    ui.end_row();
-                }
-                ui.label("Location");
-                ui.label(p.paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default());
-                ui.end_row();
-                if let Some(Ok(target)) = entry.filter(|e| e.is_symlink()).map(|_| std::fs::read_link(&p.paths[0])) {
-                    ui.label("Link to");
-                    ui.label(target.display().to_string());
-                    ui.end_row();
-                }
+        let entry = p.info.as_ref().and_then(|i| i.0.as_ref()).filter(|_| single);
+        let owner = p.info.as_ref().and_then(|i| i.1.as_ref()).filter(|_| single);
+        let t = p.totals;
+
+        // Header: the icon, the name, what it is.
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+            match entry {
+                Some(e) => super::icons::paint_entry(ui.painter(), rect, e, pal.dark),
+                None => super::icons::paint_glyph(ui.painter(), rect.shrink(6.0), super::icons::Glyph::Copy, pal.accent),
             }
-            ui.label("Size");
-            ui.horizontal(|ui| {
-                let t = p.totals;
-                ui.label(format!("{} ({} bytes)", format::size(t.bytes), t.bytes));
-                if p.counting {
-                    ui.spinner();
-                }
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add_space(4.0);
+                let title = if single {
+                    p.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+                } else {
+                    format!("{} items", p.paths.len())
+                };
+                ui.add(egui::Label::new(RichText::new(title).font(super::theme::strong(17.0))).truncate());
+                let kind = match entry {
+                    Some(e) if e.is_symlink() => format!("Link · {}", e.file_kind.label()),
+                    Some(e) => e.file_kind.label().to_string(),
+                    None if single => String::new(),
+                    None => "Selection".into(),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(format!("{kind}{}{}", if kind.is_empty() { "" } else { " · " }, format::size(t.bytes)))
+                            .color(pal.text2),
+                    );
+                    if p.counting {
+                        ui.add(egui::Spinner::new().size(11.0).color(pal.text3));
+                    }
+                });
             });
-            ui.end_row();
-            if p.totals.dirs > 0 || p.totals.files > 1 {
-                ui.label("Contains");
-                ui.label(format!(
-                    "{}, {}",
-                    format::count(p.totals.files as usize, "file", "files"),
-                    format::count(p.totals.dirs as usize, "folder", "folders")
-                ));
-                ui.end_row();
-            }
+        });
+        ui.add_space(10.0);
+
+        form::section(ui, "Details", |rows| {
             if single {
-                if let Some(e) = entry {
-                    ui.label("Modified");
-                    ui.label(format::date_full(e.modified_ms));
-                    ui.end_row();
+                form::fact(rows, "Location", p.paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default());
+                if let Some(Ok(target)) = entry.filter(|e| e.is_symlink()).map(|_| std::fs::read_link(&p.paths[0])) {
+                    form::fact(rows, "Link to", target.display().to_string());
                 }
-                if let Some(o) = p.info.as_ref().and_then(|i| i.1.as_ref()) {
-                    ui.label("Owner");
-                    ui.label(format!("{} (group {})", o.user, o.group));
-                    ui.end_row();
-                }
+            }
+            let counting = if p.counting { " · counting…" } else { "" };
+            form::fact(rows, "Size", format!("{} ({} bytes){counting}", format::size(t.bytes), group_digits(t.bytes)));
+            if t.dirs > 0 || t.files > 1 {
+                form::fact(
+                    rows,
+                    "Contains",
+                    format!(
+                        "{}, {}",
+                        format::count(t.files as usize, "file", "files"),
+                        format::count(t.dirs as usize, "folder", "folders")
+                    ),
+                );
+            }
+            if let Some(e) = entry {
+                form::fact(rows, "Modified", format::date_full(e.modified_ms));
+            }
+            if let Some(o) = owner {
+                form::fact(rows, "Owner", format!("{} · group {}", o.user, o.group));
             }
         });
+
         if single && p.mode_loaded {
-            ui.separator();
-            ui.label(RichText::new("Permissions").strong());
+            ui.add_space(10.0);
             let before = p.mode;
-            egui::Grid::new("perm-grid").num_columns(4).show(ui, |ui| {
-                ui.label("");
-                for h in ["Read", "Write", "Execute"] {
-                    ui.label(RichText::new(h).weak());
-                }
-                ui.end_row();
-                for (who, shift) in [("Owner", 6), ("Group", 3), ("Others", 0)] {
-                    ui.label(who);
-                    for bit in [4u32, 2, 1] {
-                        let mask = bit << shift;
-                        let mut on = p.mode & mask != 0;
-                        if ui.checkbox(&mut on, "").changed() {
-                            p.mode = if on { p.mode | mask } else { p.mode & !mask };
+            let (user, group) = owner.map(|o| (o.user.as_str(), o.group.as_str())).unwrap_or(("", ""));
+            form::section(ui, "Permissions", |rows| {
+                for (who, detail, shift) in [("Owner", user, 6), ("Group", group, 3), ("Others", "everyone else", 0)] {
+                    rows.row(who, (!detail.is_empty()).then_some(detail), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        // Right to left: Execute is laid first so the chips read Read · Write · Execute.
+                        for (bit, label) in [(1u32, "Execute"), (2, "Write"), (4, "Read")] {
+                            let mask = bit << shift;
+                            let mut on = p.mode & mask != 0;
+                            if form::chip(ui, label, &mut on).changed() {
+                                p.mode = if on { p.mode | mask } else { p.mode & !mask };
+                            }
                         }
-                    }
-                    ui.end_row();
+                    });
                 }
+                rows.custom(|ui| {
+                    ui.horizontal(|ui| {
+                        let mono = |t: String| RichText::new(t).monospace().color(pal.text3);
+                        ui.label(mono(format::permissions(p.mode, ' ').trim().to_string()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(mono(format!("{:03o}", p.mode & 0o777)));
+                            ui.label(RichText::new("octal").small().color(pal.text3));
+                        });
+                    });
+                });
             });
-            ui.label(RichText::new(format::permissions(p.mode, ' ').trim().to_string()).monospace().weak());
             if let Some(e) = &p.error {
+                ui.add_space(4.0);
                 ui.label(RichText::new(e).color(ui.visuals().error_fg_color).small());
             }
             if p.mode != before {
                 p.set_mode(ui.ctx(), before);
             }
         }
-        ui.add_space(8.0);
-        !ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Close").clicked()).inner
+        ui.add_space(14.0);
+        !footer(ui, |ui| ui.add(primary(ui, "Done")).clicked()).inner
     })
+}
+
+/// 36123478092 → "36,123,478,092".
+fn group_digits(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn open_with(
@@ -816,90 +864,17 @@ fn fuzzy(query: &str, text: &str) -> bool {
     query.chars().filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
 }
 
-fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
-    let before = app.settings.clone();
-    let s: &mut Settings = &mut app.settings;
-    let open = modal(ctx, "settings", 460.0, |ui| {
-        ui.heading("Settings");
-        ui.add_space(6.0);
-        egui::Grid::new("settings-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Theme");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut s.theme, Theme::System, "System");
-                ui.radio_value(&mut s.theme, Theme::Dark, "Dark");
-                ui.radio_value(&mut s.theme, Theme::Light, "Light");
-            });
-            ui.end_row();
-            ui.label("Accent colour");
-            ui.vertical(|ui| {
-                ui.checkbox(&mut s.system_accent, "Follow the desktop's accent");
-                ui.add_enabled_ui(!s.system_accent, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.color_edit_button_srgb(&mut s.accent);
-                        for preset in [[0xF0, 0x6A, 0x2A], [0x3D, 0x84, 0xE6], [0x2E, 0xA0, 0x57], [0xA0, 0x6C, 0xE4], [0xE0, 0x5A, 0x8C]] {
-                            let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                            ui.painter().circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(preset[0], preset[1], preset[2]));
-                            if r.clicked() {
-                                s.accent = preset;
-                            }
-                        }
-                    })
-                });
-            });
-            ui.end_row();
-            ui.label("Interface size");
-            ui.add(egui::Slider::new(&mut s.ui_scale, 0.7..=2.0).step_by(0.05));
-            ui.end_row();
-            ui.label("Default view");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut s.view, ViewMode::Details, "Details");
-                ui.radio_value(&mut s.view, ViewMode::Grid, "Grid");
-            });
-            ui.end_row();
-            ui.label("Files");
-            ui.vertical(|ui| {
-                ui.checkbox(&mut s.show_hidden, "Show hidden files");
-                ui.checkbox(&mut s.sort.folders_first, "Folders before files");
-                ui.checkbox(&mut s.single_click_open, "Open items with a single click");
-                ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Trash");
-                ui.checkbox(&mut s.restore_session, "Reopen my tabs at start");
-            });
-            ui.end_row();
-            ui.label("Window");
-            ui.vertical(|ui| {
-                ui.checkbox(&mut s.translucent, "Translucent window");
-                ui.checkbox(&mut s.desktop_font, "Use the desktop's font");
-                ui.checkbox(&mut s.system_titlebar, "Use the system title bar (after a restart)");
-            });
-            ui.end_row();
-            ui.label("Locked items");
-            ui.horizontal(|ui| {
-                ui.label("Lock again after");
-                ui.add(egui::DragValue::new(&mut s.relock_minutes).range(1..=120).suffix(" min"));
-                ui.label(RichText::new("unused").weak());
-            });
-            ui.end_row();
-            ui.label("Terminal");
-            ui.add(egui::TextEdit::singleline(&mut s.terminal).hint_text("detect automatically"));
-            ui.end_row();
-        });
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(format!("Ferrox {} · settings in {}", env!("CARGO_PKG_VERSION"), Settings::default_path().display()))
-                .small()
-                .weak(),
-        );
-        !ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Close").clicked()).inner
-    });
-    if app.settings != before {
-        app.queue.push(Cmd::SettingsChanged);
-    }
-    open
-}
-
 #[cfg(test)]
 mod tests {
-    use super::fuzzy;
+    use super::{fuzzy, group_digits};
+
+    #[test]
+    fn digit_groups() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1,000");
+        assert_eq!(group_digits(36123478092), "36,123,478,092");
+    }
 
     #[test]
     fn fuzzy_matching() {

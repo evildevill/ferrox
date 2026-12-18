@@ -269,7 +269,9 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                 item_background(ui, rect, theme::Joins::default(), &resp, pane, &entry, v, p);
                 let painter = ui.painter_at(rect);
                 let icon_rect = Rect::from_min_size(pos2(rect.center().x - g / 2.0, rect.min.y + 10.0), vec2(g, g));
-                let thumb = (entry.file_kind == FileKind::Image && FileKind::is_decodable_image(&entry.extension()))
+                // On a phone or camera every byte comes over USB: big pictures keep their icon.
+                let near = entry.size <= 16 << 20 || !ferrox_fs::devices::is_gvfs_path(&entry.path);
+                let thumb = (entry.file_kind == FileKind::Image && FileKind::is_decodable_image(&entry.extension()) && near)
                     .then(|| v.thumbs.get(&entry.path).cloned())
                     .flatten();
                 match thumb {

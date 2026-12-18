@@ -14,9 +14,11 @@
 mod commandbar;
 pub mod dialogs;
 pub mod files;
+mod form;
 pub mod icons;
 pub mod menus;
 pub mod preview;
+mod settings;
 mod sidebar;
 mod status;
 mod tabs;

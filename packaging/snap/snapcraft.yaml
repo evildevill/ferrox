@@ -1,0 +1,32 @@
+# Snap of the prebuilt release binary. The release workflow fills in @VERSION@ and puts the
+# binary, launcher entry and icon beside this file before building.
+#
+# Classic confinement: a file manager has to reach every folder, drive and phone, which strict
+# confinement forbids. Install the downloaded file with:
+#   sudo snap install --classic --dangerous ferrox_<version>_amd64.snap
+name: ferrox
+version: '@VERSION@'
+summary: A fast file manager for Linux that never freezes
+description: |
+  Ferrox is a file manager with tabs, dual panes, details and grid views, live search, phones
+  and USB drives in the sidebar, and files locked with a PIN.
+license: MIT
+base: core24
+grade: stable
+confinement: classic
+
+apps:
+  ferrox:
+    command: bin/ferrox
+    desktop: share/applications/io.github.ferrox.Ferrox.desktop
+    common-id: io.github.ferrox.Ferrox
+
+parts:
+  ferrox:
+    plugin: dump
+    source: files
+    override-build: |
+      craftctl default
+      # The launcher entry must name the icon by its path inside the snap.
+      sed -i 's|^Icon=.*|Icon=${SNAP}/share/icons/hicolor/scalable/apps/io.github.ferrox.Ferrox.svg|' \
+        "$CRAFT_PART_INSTALL/share/applications/io.github.ferrox.Ferrox.desktop"

@@ -14,6 +14,7 @@ use eframe::egui;
 use ferrox_core::{Location, Settings, SortKey, ViewMode};
 use ferrox_fs::apps::AppDb;
 use ferrox_fs::desktop::DesktopLook;
+use ferrox_fs::devices::Device;
 use ferrox_fs::jobs::{JobSpec, TransferMode};
 use ferrox_fs::places::{Mount, Space, UserFolder};
 use ferrox_fs::watch::DirWatcher;
@@ -57,6 +58,18 @@ pub enum Cmd {
     OpenLocked(PathBuf, ferrox_core::pin::Pin),
     /// Lock an opened item again now (by its locked file).
     LockNow(PathBuf),
+    /// Show the Properties of these paths.
+    Properties(Vec<PathBuf>),
+    /// Open a device, mounting it first if needed (in a new tab with `new_tab`).
+    OpenDevice {
+        device: Device,
+        new_tab: bool,
+    },
+    /// Unmount a device; with `eject`, also make it safe to unplug.
+    UnmountDevice {
+        device: Device,
+        eject: bool,
+    },
 }
 
 pub struct Tab {
@@ -87,15 +100,44 @@ pub struct Clipboard {
     pub text: String,
 }
 
-/// User folders and mounts with their free space, as read by a worker.
-type PlacesScan = (Vec<UserFolder>, Vec<(Mount, Option<Space>)>);
+/// User folders, mounts and devices with their free space, as read by a worker.
+struct PlacesScan {
+    user: Vec<UserFolder>,
+    mounts: Vec<(Mount, Option<Space>)>,
+    devices: Vec<(Device, Option<Space>)>,
+}
 
 #[derive(Default)]
 pub struct Places {
     pub user: Vec<UserFolder>,
     pub mounts: Vec<(Mount, Option<Space>)>,
+    /// Phones, cameras, USB drives…, mounted or not (see `ferrox_fs::devices`).
+    pub devices: Vec<(Device, Option<Space>)>,
+    /// Devices being mounted or unmounted, by key, with what is happening ("Opening…").
+    pub busy: std::collections::HashMap<String, &'static str>,
     rx: Option<Receiver<PlacesScan>>,
     last: Option<Instant>,
+    ops: Vec<Receiver<DeviceDone>>,
+}
+
+/// The end of a mount or unmount run by a worker.
+enum DeviceDone {
+    Mounted { device: Device, new_tab: bool, result: Result<PathBuf, String> },
+    Unmounted { device: Device, eject: bool, result: Result<(), String> },
+}
+
+/// Free space on a device; a phone or network share that doesn't answer within a second is
+/// left without (its thread finishes on its own when it does).
+fn device_space(path: &Path) -> Option<Space> {
+    if !ferrox_fs::devices::is_gvfs_path(path) {
+        return ferrox_fs::places::space(path);
+    }
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let p = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(ferrox_fs::places::space(&p));
+    });
+    rx.recv_timeout(Duration::from_secs(1)).ok().flatten()
 }
 
 pub struct FerroxApp {
@@ -266,23 +308,38 @@ impl FerroxApp {
             ui::theme::apply(ctx, &self.settings, &self.desktop);
         }
         if let Some(rx) = &self.places.rx {
-            if let Ok((user, mounts)) = rx.try_recv() {
-                self.places.user = user;
-                self.places.mounts = mounts;
+            if let Ok(scan) = rx.try_recv() {
                 self.places.rx = None;
+                self.places.user = scan.user;
+                self.places.mounts = scan.mounts;
+                let before = std::mem::replace(&mut self.places.devices, scan.devices);
+                self.leave_vanished_devices(ctx, &before);
             }
         } else if self.places.last.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
             self.places.last = Some(Instant::now());
             self.places.rx = Some(crate::worker::spawn(ctx, || {
-                let mounts = ferrox_fs::places::mounts().into_iter().map(|m| {
-                    // A hung network mount must not hold up the rest: only local ones get statvfs.
-                    let space = if m.network { None } else { ferrox_fs::places::space(&m.mount_point) };
-                    (m, space)
-                });
-                (ferrox_fs::places::user_folders(), mounts.collect())
+                let devices: Vec<(Device, Option<Space>)> = ferrox_fs::devices::list()
+                    .into_iter()
+                    .map(|d| {
+                        let space = d.path.as_deref().and_then(device_space);
+                        (d, space)
+                    })
+                    .collect();
+                let mounts = ferrox_fs::places::mounts()
+                    .into_iter()
+                    // A USB drive is listed with the devices, not twice.
+                    .filter(|m| !devices.iter().any(|(d, _)| d.path.as_ref() == Some(&m.mount_point)))
+                    .map(|m| {
+                        // A hung network mount must not hold up the rest: only local ones get statvfs.
+                        let space = if m.network { None } else { ferrox_fs::places::space(&m.mount_point) };
+                        (m, space)
+                    })
+                    .collect();
+                PlacesScan { user: ferrox_fs::places::user_folders(), mounts, devices }
             }));
             ctx.request_repaint_after(Duration::from_secs(4));
         }
+        self.pump_devices(ctx);
 
         // Jobs: progress, conflicts, results.
         let finished = self.jobs.pump();
@@ -506,6 +563,10 @@ impl FerroxApp {
                     Err(e) => self.toast(e.to_string()),
                 }
             }
+            // Dropped on the Trash from a phone or camera: they keep no Trash, so ask to delete.
+            Cmd::Job(JobSpec::Trash(paths)) if paths.iter().any(|p| ferrox_fs::devices::is_gvfs_path(p)) => {
+                self.dialog = Some(Dialog::ConfirmDelete(paths));
+            }
             Cmd::Job(spec) => self.jobs.start(ctx, spec, Origin::User),
             Cmd::Toast(t) => self.toast(t),
             Cmd::SetSort(sort) => {
@@ -524,6 +585,9 @@ impl FerroxApp {
             }
             Cmd::OpenLocked(locked, pin) => self.opened.open(ctx, locked, pin),
             Cmd::LockNow(locked) => self.opened.close(ctx, &locked),
+            Cmd::Properties(paths) => self.dialog = Some(Dialog::properties(ctx, paths)),
+            Cmd::OpenDevice { device, new_tab } => self.open_device(ctx, device, new_tab),
+            Cmd::UnmountDevice { device, eject } => self.unmount_device(ctx, device, eject),
         }
     }
 
@@ -533,6 +597,146 @@ impl FerroxApp {
             self.pane_mut().navigate(ctx, Location::Dir(item));
         } else if let Err(e) = ferrox_fs::launch::open_default(&item) {
             self.toast(format!("Couldn't open {}: {e}", item.display()));
+        }
+    }
+
+    // ── devices ──────────────────────────────────────────────────────────────────────────────
+
+    /// A device that was there and is gone (pulled out, or unmounted elsewhere): panes showing
+    /// it go home.
+    fn leave_vanished_devices(&mut self, ctx: &egui::Context, before: &[(Device, Option<Space>)]) {
+        for (old, _) in before {
+            let Some(root) = &old.path else { continue };
+            let still = self.places.devices.iter().any(|(d, _)| d.path.as_ref() == Some(root));
+            if still {
+                continue;
+            }
+            if self.move_panes_off(ctx, root) {
+                self.toast(format!("{} was disconnected", old.name));
+            }
+        }
+    }
+
+    /// The connected device `path` is on, if any.
+    pub fn device_at(&self, path: &Path) -> Option<&Device> {
+        self.places
+            .devices
+            .iter()
+            .map(|(d, _)| d)
+            .filter(|d| d.contains(path))
+            .max_by_key(|d| d.path.as_ref().map_or(0, |p| p.as_os_str().len()))
+    }
+
+    /// A pane's title, with a device's own name for its top folder (not GVfs's `mtp:host=…`).
+    pub fn pane_title(&self, pane: &Pane) -> String {
+        if pane.search.is_none()
+            && let Some(dir) = pane.dir()
+            && let Some(d) = self.device_at(dir)
+            && d.path.as_deref() == Some(dir)
+        {
+            return d.name.clone();
+        }
+        pane.title()
+    }
+
+    /// Sends every pane showing something under `root` home; whether any was.
+    fn move_panes_off(&mut self, ctx: &egui::Context, root: &Path) -> bool {
+        let mut moved = false;
+        for tab in &mut self.tabs {
+            for pane in &mut tab.panes {
+                if pane.dir().is_some_and(|d| d.starts_with(root)) {
+                    pane.navigate(ctx, Location::Dir(home()));
+                    moved = true;
+                }
+            }
+        }
+        moved
+    }
+
+    fn open_device(&mut self, ctx: &egui::Context, device: Device, new_tab: bool) {
+        if let Some(path) = &device.path {
+            if new_tab {
+                self.tabs.insert(self.active_tab + 1, Tab::new(ctx, Location::Dir(path.clone())));
+                self.active_tab += 1;
+            } else {
+                self.address_edit = None;
+                self.pane_mut().navigate(ctx, Location::Dir(path.clone()));
+            }
+            return;
+        }
+        if !device.can_mount {
+            self.toast(format!("{} can't be opened", device.name));
+            return;
+        }
+        if self.places.busy.contains_key(&device.key) {
+            return;
+        }
+        self.places.busy.insert(device.key.clone(), "Opening…");
+        self.places.ops.push(crate::worker::spawn(ctx, move || {
+            let result = ferrox_fs::devices::mount(&device).and_then(|()| {
+                // Where it went: list again and find it by its key.
+                ferrox_fs::devices::list()
+                    .into_iter()
+                    .find(|d| d.key == device.key)
+                    .and_then(|d| d.path)
+                    .ok_or_else(|| "It was mounted but can't be browsed here".to_string())
+            });
+            DeviceDone::Mounted { device, new_tab, result }
+        }));
+    }
+
+    fn unmount_device(&mut self, ctx: &egui::Context, device: Device, eject: bool) {
+        if self.places.busy.contains_key(&device.key) {
+            return;
+        }
+        if let Some(root) = &device.path {
+            // Cutting a copy short would leave half a file behind.
+            if self.jobs.busy_under(root) {
+                self.toast(format!("{} is in use by a file operation; wait for it to finish", device.name));
+                return;
+            }
+            self.move_panes_off(ctx, root);
+            if self.clipboard.as_ref().is_some_and(|c| c.paths.iter().any(|p| p.starts_with(root))) {
+                self.clipboard = None;
+            }
+        }
+        self.places.busy.insert(device.key.clone(), if eject { "Ejecting…" } else { "Unmounting…" });
+        self.places.ops.push(crate::worker::spawn(ctx, move || {
+            let result = ferrox_fs::devices::unmount(&device, eject);
+            DeviceDone::Unmounted { device, eject, result }
+        }));
+    }
+
+    fn pump_devices(&mut self, ctx: &egui::Context) {
+        let mut done = Vec::new();
+        self.places.ops.retain(|rx| match rx.try_recv() {
+            Ok(d) => {
+                done.push(d);
+                false
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => true,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => false,
+        });
+        for d in done {
+            // Show the change at once rather than at the next refresh.
+            self.places.last = None;
+            match d {
+                DeviceDone::Mounted { device, new_tab, result } => {
+                    self.places.busy.remove(&device.key);
+                    match result {
+                        Ok(path) => self.open_device(ctx, Device { path: Some(path), ..device }, new_tab),
+                        Err(e) => self.toast(format!("Couldn't open {}: {e}", device.name)),
+                    }
+                }
+                DeviceDone::Unmounted { device, eject, result } => {
+                    self.places.busy.remove(&device.key);
+                    match result {
+                        Ok(()) if eject && device.can_eject => self.toast(format!("{} can be safely removed", device.name)),
+                        Ok(()) => self.toast(format!("{} was unmounted", device.name)),
+                        Err(e) => self.toast(format!("Couldn't unmount {}: {e}", device.name)),
+                    }
+                }
+            }
         }
     }
 
@@ -765,6 +969,8 @@ impl FerroxApp {
                         ZoomOut => (*s - 0.1).max(0.7),
                         _ => 1.0,
                     };
+                    // Whole percents, so the Settings slider shows (and steps from) a clean value.
+                    *s = (*s * 100.0).round() / 100.0;
                 }
                 self.queue.push(Cmd::SettingsChanged);
             }
@@ -830,7 +1036,10 @@ impl FerroxApp {
             }
             Trash => {
                 // The Trash is on the disk; inside an opened locked item, deleting is for good.
-                if self.pane().is_trash() || selection.iter().any(|p| ferrox_fs::vault::is_session_path(p)) {
+                // So are phones, cameras and network shares: they keep no Trash.
+                if self.pane().is_trash()
+                    || selection.iter().any(|p| ferrox_fs::vault::is_session_path(p) || ferrox_fs::devices::is_gvfs_path(p))
+                {
                     if !selection.is_empty() {
                         self.dialog = Some(Dialog::ConfirmDelete(selection));
                     }

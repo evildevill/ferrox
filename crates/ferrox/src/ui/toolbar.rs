@@ -56,10 +56,11 @@ fn search_box(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
     let ctx = ui.ctx().clone();
     let (sort, hidden) = (app.settings.sort, app.settings.show_hidden);
     let focus = std::mem::take(&mut app.focus_filter);
+    let title = app.pane_title(app.pane());
     let pane = app.pane_mut();
     let searching = pane.search.as_ref().is_some_and(|s| s.running);
     let hint = match pane.dir() {
-        Some(_) => format!("Search {}", pane.title()),
+        Some(_) => format!("Search {title}"),
         None => "Filter".to_string(),
     };
     let mut text = pane.filter_text.clone();
@@ -170,6 +171,7 @@ fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
     let pane = app.pane();
     // Inside an opened locked item the path is in memory; show it where its locked file is.
     let opened = pane.dir().and_then(|d| app.opened.containing(d)).map(|(l, i)| (l.to_path_buf(), i.to_path_buf()));
+    let device = pane.dir().and_then(|d| app.device_at(d)).and_then(|d| Some((d.name.clone(), d.path.clone()?, d.kind)));
     let crumbs: Vec<(String, Location)> = match (&pane.location, &opened) {
         (Location::Trash, _) => vec![("Trash".into(), Location::Trash)],
         (Location::Dir(d), Some((locked, item))) => {
@@ -182,10 +184,23 @@ fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
             }
             c
         }
-        (Location::Dir(d), None) => crumbs(d),
+        (Location::Dir(d), None) => match device.as_ref().and_then(|(name, root, _)| Some((name, root, d.strip_prefix(root).ok()?))) {
+            // On a device: its name, then the folders inside it.
+            Some((name, root, rest)) => {
+                let mut c = vec![(name.clone(), Location::Dir(root.clone()))];
+                let mut base = root.clone();
+                for part in rest.components() {
+                    base.push(part);
+                    c.push((part.as_os_str().to_string_lossy().into_owned(), Location::Dir(base.clone())));
+                }
+                c
+            }
+            None => crumbs(d),
+        },
     };
     let lead = match &pane.location {
         _ if opened.is_some() => Glyph::Unlock,
+        _ if device.is_some() => device.as_ref().map(|(_, _, k)| super::icons::device_glyph(*k)).unwrap_or(Glyph::Drive),
         Location::Trash => Glyph::Trash,
         Location::Dir(d) if d.starts_with(crate::app::home()) => Glyph::Home,
         Location::Dir(_) => Glyph::Drive,

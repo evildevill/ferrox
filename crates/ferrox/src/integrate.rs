@@ -59,7 +59,7 @@ fn add_launcher() -> std::io::Result<()> {
         return Ok(());
     }
 
-    let exe = std::env::current_exe()?;
+    let exe = launch_path()?;
     let entry = launcher_entry(&exe);
     if existing.as_deref() != Some(entry.as_str()) {
         write(&ours, entry.as_bytes())?;
@@ -69,6 +69,22 @@ fn add_launcher() -> std::io::Result<()> {
         write(&icon, ICON_SVG.as_bytes())?;
     }
     Ok(())
+}
+
+/// What the launcher should run. Inside an AppImage the running binary sits in a mount that
+/// changes every run, so it is the `.AppImage` file itself; inside a snap the binary's path holds
+/// the revision, which changes on every update, so it is the snap's stable command.
+fn launch_path() -> std::io::Result<PathBuf> {
+    if let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
+        return Ok(image);
+    }
+    if let Ok(name) = std::env::var("SNAP_NAME")
+        && !name.is_empty()
+        && !name.contains('/')
+    {
+        return Ok(PathBuf::from("/snap/bin").join(name));
+    }
+    std::env::current_exe()
 }
 
 /// The packaged entry, run from `exe`, and marked as ours.

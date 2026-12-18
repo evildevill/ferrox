@@ -7,6 +7,7 @@
 
 pub mod apps;
 pub mod desktop;
+pub mod devices;
 pub mod jobs;
 pub mod launch;
 pub mod listing;

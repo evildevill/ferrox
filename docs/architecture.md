@@ -35,6 +35,7 @@ nothing in `fs` knows about the window.
 | `listing` | read a folder into `Vec<Entry>` |
 | `watch` | inotify watch of the open folders (via `notify`) |
 | `places` | XDG user folders, mounted devices (`/proc/self/mountinfo`) and free space (`statvfs`) |
+| `devices` | Phones, cameras, USB drives, cards, discs and shares from the desktop's volume monitor (`gio mount -li`); mount, unmount, eject with `gio mount`; browsed through their local path (mount point or GVfs FUSE) |
 | `trash` | the freedesktop.org home Trash: trash, list, restore, delete, empty |
 | `jobs` | the transfer engine: copy, move, trash, delete, with progress, cancel and conflict questions |
 | `apps` | `.desktop` applications, MIME types from shared-mime-info globs, defaults from `mimeapps.list` |

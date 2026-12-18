@@ -40,6 +40,8 @@ pub struct Settings {
     pub system_titlebar: bool,
     /// A see-through window that lets the desktop show faintly (blurred where the compositor blurs).
     pub translucent: bool,
+    /// How solid the translucent window is, 0.4 (very see-through) to 1.0 (solid).
+    pub opacity: f32,
     /// Use the desktop's interface font instead of Ferrox's own (Inal Sans).
     pub desktop_font: bool,
     /// Minutes an opened locked item may sit unused before it locks itself again.
@@ -69,6 +71,7 @@ impl Default for Settings {
             system_accent: true,
             system_titlebar: false,
             translucent: true,
+            opacity: 0.84,
             desktop_font: false,
             relock_minutes: 5,
             ui_scale: 1.0,
@@ -89,6 +92,8 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub const MIN_OPACITY: f32 = 0.4;
+
     /// `$FERROX_CONFIG_DIR/settings.toml`, else `$XDG_CONFIG_HOME/ferrox/settings.toml`.
     pub fn default_path() -> PathBuf {
         if let Some(dir) = std::env::var_os("FERROX_CONFIG_DIR") {
@@ -132,6 +137,7 @@ impl Settings {
     /// Clamps values a hand-edited file could break the UI with.
     fn sanitized(mut self) -> Self {
         self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 3.0) } else { 1.0 };
+        self.opacity = if self.opacity.is_finite() { self.opacity.clamp(Self::MIN_OPACITY, 1.0) } else { 0.84 };
         self.grid_size = if self.grid_size.is_finite() { self.grid_size.clamp(48.0, 256.0) } else { 96.0 };
         self.bookmarks.dedup();
         self
@@ -172,10 +178,11 @@ mod tests {
     fn partial_and_broken_files() {
         let dir = temp_dir("broken");
         let path = dir.join("settings.toml");
-        std::fs::write(&path, "show_hidden = true\nui_scale = 99.0\n").unwrap();
+        std::fs::write(&path, "show_hidden = true\nui_scale = 99.0\nopacity = 0.0\n").unwrap();
         let s = Settings::load(&path);
         assert!(s.show_hidden);
         assert_eq!(s.ui_scale, 3.0);
+        assert_eq!(s.opacity, Settings::MIN_OPACITY);
 
         std::fs::write(&path, "this is = = not toml").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());

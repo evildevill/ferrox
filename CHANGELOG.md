@@ -1,7 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-18
 
+First release.
+
+- **Phones, cameras and USB drives in the sidebar**: a new *Devices* section lists what is connected, as
+  the desktop sees it (Android phones, iPhones, cameras, USB sticks, memory cards, discs, network shares),
+  mounted or not. Click to open (mounting first if needed), browse, copy, rename and delete as anywhere
+  else; drop files on a device to copy them there (Shift moves). The eject button unmounts it, or makes a
+  USB drive safe to unplug; it waits while a copy is still running on it. Tabs show the device's name
+  instead of GVfs's internal path, a tab on a device that is pulled out goes Home, deleting on a phone is
+  permanent (they keep no Trash; the dialog says so), and pictures over 16 MB on a phone keep their icon
+  instead of being pulled over USB for a thumbnail.
+- **Transparency you choose**: Settings → Window turns the see-through window off (fully solid) or sets how
+  much of the desktop shows through, from 0 to 60% (`opacity` in settings.toml).
+- **Settings, redesigned**: a compact two-pane window, the categories (Appearance, Window, Files, Locked
+  items, Advanced) in a sidebar and one page of grouped rows at a time, with switches, segmented choices
+  and a short note under each option. It shrinks with a small window or a large interface size.
+- **Properties, redesigned**: the item's icon, name and kind on top, a Details card, and permissions as
+  Read / Write / Execute chips per Owner, Group and Others with the symbolic and octal mode; the size spinner
+  is now small and sits beside the summary.
+- **Drives show their space**: each drive in the sidebar reads "56 GB free of 500 GB" above its usage bar.
 - **Open locked items for a while**: opening a locked file or folder asks for the PIN and decrypts it into
   memory only (tmpfs); changes are kept, and it locks itself again once unused for 5 minutes (Settings →
   Locked items), with *Lock now*, and when Ferrox closes. *Unlock permanently…* stays for turning it back.
@@ -13,7 +32,6 @@
   for the user, so the dock shows the icon instead of a gear.
 - **Faster when idle**: Ferrox redrew its window continuously (the title was re-sent every frame), using
   about 40% of a CPU core doing nothing; now it is about 1%.
-- Fixed: the saved tabs could hold a path inside an opened locked item.
 - **Lock with a PIN** (`Ctrl+Shift+L`, `Ctrl+Shift+U` or open to unlock): any file or folder is sealed under a
   6–8 digit PIN into one `Locked-xxxxxx.ferrox-lock` file; its name and contents can't be read from a
   terminal. Argon2id (512 MiB, 2 passes) and XChaCha20-Poly1305 in the STREAM construction; "Lock to this
@@ -32,15 +50,8 @@
   folders and failed searches explain themselves.
 - The preview pane shows a large preview with the file's type, size, date and location.
 - Dates read "Just now", "5 min ago", "3 h ago", "2 d ago", then "08.11.2026 12:41".
-- Settings: "Follow the desktop's accent", "Translucent window", "Use the desktop's font", "Use the
+- Settings: "Follow the desktop's accent", "Transparent window", "Use the desktop's font", "Use the
   system title bar".
-- Fixed: in dual pane, the column headers of both panes shared their ids, so a click could act on the
-  wrong pane.
-
-## 0.1.0 — 2026-12-18
-
-First release.
-
 - Tabs with session restore, dual pane, details and grid views, natural sort, hidden files toggle.
 - Background listing, live updates through inotify, virtualised views (100,000 files in ~0.6 s from cold start).
 - Copy, move, duplicate, trash, delete with progress, cancel and conflict questions; undo and redo.

@@ -47,13 +47,14 @@ pub struct Palette {
 #[derive(Debug, Clone, Copy)]
 struct Look {
     accent: Color32,
-    translucent: bool,
+    /// The shell's opacity: 1.0 for a solid window.
+    opacity: f32,
 }
 
 impl Palette {
     fn new(dark: bool, look: Look) -> Self {
         let a = look.accent;
-        let alpha = if look.translucent { 0.84 } else { 1.0 };
+        let alpha = look.opacity.clamp(0.0, 1.0);
         if dark {
             // The grey takes a little of the accent, as Mica takes a little of the wallpaper.
             let shell = with_alpha(mix(rgb(0x202020), a, 0.035), alpha);
@@ -102,7 +103,7 @@ impl Palette {
 
     /// The palette in effect for this frame.
     pub fn of(ctx: &egui::Context) -> Self {
-        let look = ctx.data(|d| d.get_temp::<Look>(look_id())).unwrap_or(Look { accent: rgb(0xF06A2A), translucent: false });
+        let look = ctx.data(|d| d.get_temp::<Look>(look_id())).unwrap_or(Look { accent: rgb(0xF06A2A), opacity: 1.0 });
         Palette::new(ctx.global_style().visuals.dark_mode, look)
     }
 }
@@ -118,7 +119,8 @@ pub fn accent(settings: &Settings, desktop: &DesktopLook) -> Color32 {
 }
 
 pub fn apply(ctx: &egui::Context, settings: &Settings, desktop: &DesktopLook) {
-    let look = Look { accent: accent(settings, desktop), translucent: settings.translucent };
+    let opacity = if settings.translucent { settings.opacity } else { 1.0 };
+    let look = Look { accent: accent(settings, desktop), opacity };
     ctx.data_mut(|d| d.insert_temp(look_id(), look));
     ctx.set_visuals_of(egui::Theme::Dark, visuals(&Palette::new(true, look)));
     ctx.set_visuals_of(egui::Theme::Light, visuals(&Palette::new(false, look)));
@@ -128,6 +130,9 @@ pub fn apply(ctx: &egui::Context, settings: &Settings, desktop: &DesktopLook) {
         (Theme::System, None) => egui::ThemePreference::System,
     });
     ctx.set_zoom_factor(settings.ui_scale);
+    // Ctrl +/−/0 are Ferrox's own Zoom actions (they keep the setting in step); egui's built-in
+    // keyboard zoom would change the scale a second time, behind the setting's back.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
         style.text_styles = [
@@ -368,7 +373,7 @@ mod tests {
     #[test]
     fn solid_window_is_opaque_and_translucent_is_not() {
         let accent = rgb(0x3584E4);
-        assert_eq!(Palette::new(true, Look { accent, translucent: false }).shell.a(), 255);
-        assert!(Palette::new(true, Look { accent, translucent: true }).shell.a() < 255);
+        assert_eq!(Palette::new(true, Look { accent, opacity: 1.0 }).shell.a(), 255);
+        assert!(Palette::new(true, Look { accent, opacity: 0.84 }).shell.a() < 255);
     }
 }
