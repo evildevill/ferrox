@@ -49,6 +49,8 @@ pub enum JobSpec {
         paths: Vec<PathBuf>,
         pin: ferrox_core::pin::Pin,
         device: bool,
+        /// Give the locked files random names instead of the items' own.
+        hide_name: bool,
     },
     /// Unseal locked files back to what they were.
     Unlock {
@@ -287,7 +289,7 @@ impl Runner {
                     }
                 }
             }
-            JobSpec::Lock { paths, pin, device } => {
+            JobSpec::Lock { paths, pin, device, hide_name } => {
                 self.scan(&paths);
                 let key = if device {
                     match vault::DeviceKey::load_or_create(&vault::DeviceKey::default_path()) {
@@ -300,7 +302,7 @@ impl Runner {
                 } else {
                     None
                 };
-                self.seal(paths, |p, ctl| vault::lock(p, &pin, key.as_ref(), ctl));
+                self.seal(paths, |p, ctl| vault::lock(p, &pin, key.as_ref(), hide_name, ctl));
                 None
             }
             JobSpec::Unlock { paths, pin } => {
@@ -798,7 +800,7 @@ mod tests {
         fs::write(d.join("diary.txt"), "dear diary").unwrap();
         let pin = || Pin::new("482915").unwrap();
 
-        let o = run(JobSpec::Lock { paths: vec![d.clone()], pin: pin(), device: false }, Resolution::Skip);
+        let o = run(JobSpec::Lock { paths: vec![d.clone()], pin: pin(), device: false, hide_name: true }, Resolution::Skip);
         assert!(o.errors.is_empty(), "{:?}", o.errors);
         let [locked] = o.created.as_slice() else { panic!("{:?}", o.created) };
         assert!(!d.exists() && crate::vault::is_locked(locked));

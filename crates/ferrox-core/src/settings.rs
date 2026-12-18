@@ -46,6 +46,9 @@ pub struct Settings {
     pub desktop_font: bool,
     /// Minutes an opened locked item may sit unused before it locks itself again.
     pub relock_minutes: u32,
+    /// Give locked files random names (`Locked-xxxxxx`) instead of the items' own, so not even
+    /// the name shows without the PIN.
+    pub hide_locked_names: bool,
     pub ui_scale: f32,
     pub show_hidden: bool,
     pub sort: SortSpec,
@@ -74,6 +77,7 @@ impl Default for Settings {
             opacity: 0.84,
             desktop_font: false,
             relock_minutes: 5,
+            hide_locked_names: false,
             ui_scale: 1.0,
             show_hidden: false,
             sort: SortSpec::default(),

@@ -171,6 +171,8 @@ pub struct FerroxApp {
     pub focus_address: bool,
     pub focus_filter: bool,
     pub address_edit: Option<String>,
+    /// Suggestions while the location is typed.
+    pub suggest: crate::ui::address::Suggest,
     pub queue: Vec<Cmd>,
     screenshot: Option<crate::shot::Shot>,
 }
@@ -238,6 +240,7 @@ impl FerroxApp {
             focus_address: false,
             focus_filter: false,
             address_edit: None,
+            suggest: Default::default(),
             queue: Vec::new(),
             screenshot,
         }

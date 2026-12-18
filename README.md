@@ -33,8 +33,9 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
   replaced file is only swapped out after its replacement was copied completely.
 - **Trash** — the freedesktop.org Trash shared with every other app: restore, delete for good, empty.
 - **Lock with a PIN** — `Ctrl+Shift+L` seals any file or folder under a 6–8 digit PIN into one encrypted file
-  with a random name: from a terminal (`ls`, `cat`, `strings`, `tar`) nothing of it can be read, not even its
-  name. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. **Open** it with the
+  that keeps its name (`report.pdf` becomes `report.pdf.ferrox-lock`, shown as `report.pdf` with a lock): from a
+  terminal (`ls`, `cat`, `strings`, `tar`) nothing inside it can be read. Settings → Locked items → *Hide names of
+  locked items* gives random names instead, so not even the name shows. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. **Open** it with the
   PIN to use it for a while: it is decrypted into memory only, your changes are kept, and it **locks itself
   again** once unused for 5 minutes (adjustable), when you press *Lock now*, and when Ferrox closes.
   *Unlock permanently…* (`Ctrl+Shift+U`) turns it back into a normal item. See
@@ -57,8 +58,9 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
 
 ## How locking works
 
-- **What you see:** the item is replaced by `Locked-xxxxxx.ferrox-lock`, readable by you only. Inside is the
-  item (its name, and for a folder every name, permission and date in it) encrypted as one stream.
+- **What you see:** the item is replaced by `<its name>.ferrox-lock` (or a random `Locked-xxxxxx.ferrox-lock`
+  with *Hide names of locked items*), readable by you only. Inside is the item (its name, and for a folder every
+  name, permission and date in it) encrypted as one stream; unlocking restores the name from there.
 - **The key** comes from the PIN through **Argon2id** (512 MiB of memory, 2 passes, a random salt per
   item): one guess costs about 0.8 s and half a gigabyte of RAM, which is what makes guessing on GPUs slow.
 - **The encryption** is **XChaCha20-Poly1305** in the STREAM construction over 64 KiB segments: any changed,

@@ -160,7 +160,7 @@ pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
         _ => icons::paint_entry(ui.painter(), egui::Rect::from_center_size(frame.center(), egui::vec2(96.0, 96.0)), &entry, p.dark),
     }
     ui.add_space(12.0);
-    ui.label(RichText::new(&entry.name).font(theme::strong(14.5)).color(p.text));
+    ui.label(RichText::new(entry.display_name()).font(theme::strong(14.5)).color(p.text));
     ui.add_space(8.0);
 
     let mut facts: Vec<(&str, String)> = vec![("Type", if entry.is_dir() { "Folder".into() } else { entry.file_kind.label().to_string() })];

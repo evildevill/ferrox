@@ -120,28 +120,14 @@ fn location_bar(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32)
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), H), Sense::hover());
     let id = egui::Id::unique("address");
     if std::mem::take(&mut app.focus_address) {
-        app.address_edit = Some(app.pane().dir().map(|d| d.display().to_string()).unwrap_or_default());
+        let text = app.pane().dir().map(|d| d.display().to_string()).unwrap_or_default();
+        app.suggest.begin(&text);
+        app.address_edit = Some(text);
         ui.memory_mut(|m| m.request_focus(id));
     }
-    if let Some(text) = &mut app.address_edit {
+    if app.address_edit.is_some() {
         pill(ui, rect, p, true);
-        let field = rect.shrink2(vec2(10.0, 0.0));
-        let resp = ui.put(
-            field,
-            egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(field.width()),
-        );
-        if resp.lost_focus() {
-            let entered = ui.input(|i| i.key_pressed(Key::Enter));
-            let text = std::mem::take(text);
-            app.address_edit = None;
-            if entered {
-                match resolve(&text, app.pane().dir()) {
-                    Some(p) if p.is_dir() => app.queue.push(Cmd::Go(Location::Dir(p))),
-                    Some(p) if p.exists() => app.queue.push(Cmd::Open(vec![p])),
-                    _ => app.queue.push(Cmd::Toast(format!("\"{text}\" doesn't exist"))),
-                }
-            }
-        }
+        super::address::edit(app, ui, p, rect, rect.shrink2(vec2(10.0, 0.0)), id);
         return;
     }
     pill(ui, rect, p, false);

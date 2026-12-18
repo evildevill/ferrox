@@ -283,9 +283,16 @@ fn new_item(app: &mut FerroxApp, ctx: &egui::Context, dir: &std::path::Path, is_
     modal(ctx, "new-item", 380.0, |ui| {
         ui.heading(if is_dir { "New folder" } else { "New file" });
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+        let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY));
         if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) {
             r.request_focus();
+            // The suggested name is selected (a file's up to its extension), so typing replaces it.
+            let stem = if is_dir { name.chars().count() } else { ferrox_core::names::split_ext(name).0.chars().count() };
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                let range = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem));
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), r.id);
+            }
         }
         let path = dir.join(name.trim());
         // The listed names are enough here: the job itself never replaces anything.
@@ -325,7 +332,7 @@ fn bulk_rename(app: &mut FerroxApp, ctx: &egui::Context, paths: &[PathBuf], rule
             ui.checkbox(&mut rule.case_sensitive, "Match case");
             ui.end_row();
             ui.label("Name pattern");
-            ui.add(egui::TextEdit::singleline(&mut rule.template).hint_text("{name}, {n}, {ext}"));
+            ui.add(egui::TextEdit::singleline(&mut rule.template).align(egui::Align2::LEFT_CENTER).hint_text("{name}, {n}, {ext}"));
             ui.end_row();
             ui.label("Numbering");
             ui.horizontal(|ui| {
@@ -399,7 +406,13 @@ fn confirm(app: &mut FerroxApp, ctx: &egui::Context, title: &str, detail: &str, 
 /// dropped every frame, so the PIN is not kept around in it.
 fn pin_field(ui: &mut egui::Ui, salt: &str, text: &mut String, hint: &str) -> egui::Response {
     let r = ui.add(
-        egui::TextEdit::singleline(text).id_salt(salt).password(true).char_limit(pin::MAX_LEN).hint_text(hint).desired_width(f32::INFINITY),
+        egui::TextEdit::singleline(text)
+            .align(egui::Align2::LEFT_CENTER)
+            .id_salt(salt)
+            .password(true)
+            .char_limit(pin::MAX_LEN)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
     );
     text.retain(|c| c.is_ascii_digit());
     if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), r.id) {
@@ -419,7 +432,11 @@ fn lock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
         ui.add_space(2.0);
         hint(
             ui,
-            "It becomes one encrypted file with a random name. Without the PIN nobody can see what it is or what is inside, in Ferrox or in a terminal.",
+            if app.settings.hide_locked_names {
+                "It becomes one encrypted file with a random name. Without the PIN nobody can see what it is or what is inside, in Ferrox or in a terminal."
+            } else {
+                "It becomes one encrypted file that keeps its name. Without the PIN nobody can see what is inside, in Ferrox or in a terminal. (Settings → Locked items can hide names too.)"
+            },
         );
         ui.add_space(10.0);
         ui.label("PIN (6 to 8 digits)");
@@ -454,7 +471,12 @@ fn lock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
         if (ok || enter)
             && let Ok(pin) = checked
         {
-            app.queue.push(Cmd::Job(JobSpec::Lock { paths: form.paths.clone(), pin, device: form.device }));
+            app.queue.push(Cmd::Job(JobSpec::Lock {
+                paths: form.paths.clone(),
+                pin,
+                device: form.device,
+                hide_name: app.settings.hide_locked_names,
+            }));
             return false;
         }
         !cancel
@@ -721,7 +743,12 @@ fn open_with(
         ui.add_space(4.0);
         ui.checkbox(show_all, "Show all applications");
         if *show_all {
-            ui.add(egui::TextEdit::singleline(filter).hint_text("Search applications").desired_width(f32::INFINITY));
+            ui.add(
+                egui::TextEdit::singleline(filter)
+                    .align(egui::Align2::LEFT_CENTER)
+                    .hint_text("Search applications")
+                    .desired_width(f32::INFINITY),
+            );
         }
         let list: Vec<&App> = if *show_all {
             let f = filter.to_lowercase();
@@ -822,7 +849,12 @@ fn palette(app: &mut FerroxApp, ctx: &egui::Context, query: &mut String, selecte
     let enter = ctx.input(|i| i.key_pressed(Key::Enter));
     let mut run = None;
     let open = modal(ctx, "palette", 520.0, |ui| {
-        let r = ui.add(egui::TextEdit::singleline(query).hint_text("Type a command or a place…").desired_width(f32::INFINITY));
+        let r = ui.add(
+            egui::TextEdit::singleline(query)
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text("Type a command or a place…")
+                .desired_width(f32::INFINITY),
+        );
         r.request_focus();
         if r.changed() {
             *selected = 0;

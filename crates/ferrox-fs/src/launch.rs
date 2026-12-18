@@ -36,6 +36,17 @@ pub fn open_default(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens a web link in the desktop's browser (`xdg-open`, else `gio open`). Only `http` and
+/// `https` links: anything else could name a program or a file.
+pub fn open_url(url: &str) -> io::Result<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a web link"));
+    }
+    let argv: Vec<String> =
+        if crate::on_path("xdg-open") { vec!["xdg-open".into(), url.into()] } else { vec!["gio".into(), "open".into(), url.into()] };
+    spawn_detached(&argv, None)
+}
+
 pub fn launch_app(app: &App, files: &[PathBuf], terminal_setting: &str) -> io::Result<()> {
     let mut argv = exec_argv(&app.exec, files);
     if app.terminal {
@@ -107,6 +118,13 @@ pub fn open_terminal(dir: &Path, setting: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_links_open() {
+        for bad in ["file:///etc/passwd", "/usr/bin/xterm", "javascript:alert(1)", "--help", ""] {
+            assert_eq!(open_url(bad).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
+        }
+    }
 
     #[test]
     fn explicit_terminal_wins() {

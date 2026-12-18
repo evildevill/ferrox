@@ -4,7 +4,7 @@
 //! - `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs those actions first.
 //! - `FERROX_SCREENSHOT_INPUT="right@560,246; move@600,300; type@notes; key@Enter; wait@800"` plays
 //!   input, one step per frame: a click (`click@x,y`, `right@x,y`), a press or release of the primary
-//!   button (`press@x,y`, `release@x,y`, for drags), a pointer move, typed text, a key press, or a
+//!   button (`press@x,y`, `release@x,y`, for drags), a pointer move, the wheel (`scroll@-200`), typed text, a key press, or a
 //!   pause in milliseconds.
 
 use std::collections::VecDeque;
@@ -17,6 +17,8 @@ use crate::actions::Action;
 
 enum Step {
     Move(Pos2),
+    /// The wheel turned by this many points (negative scrolls down), over the pointer.
+    Scroll(f32),
     Click(Pos2, PointerButton),
     /// The primary button pressed (`true`) or released at a point: with moves between, a drag.
     Button(Pos2, bool),
@@ -77,6 +79,13 @@ impl Shot {
         let e = &mut raw.events;
         match step {
             Step::Move(pos) => e.push(Event::PointerMoved(pos)),
+            Step::Scroll(dy) => e.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }),
             Step::Click(pos, button) => {
                 e.push(Event::PointerMoved(pos));
                 e.push(Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE });
@@ -132,6 +141,7 @@ fn parse(step: &str) -> Option<Step> {
     };
     let step = match verb.trim() {
         "move" => Step::Move(at()?),
+        "scroll" => Step::Scroll(arg.trim().parse().ok()?),
         "click" => Step::Click(at()?, PointerButton::Primary),
         "right" => Step::Click(at()?, PointerButton::Secondary),
         "press" => Step::Button(at()?, true),

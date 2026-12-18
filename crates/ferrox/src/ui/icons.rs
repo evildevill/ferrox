@@ -53,6 +53,9 @@ pub enum Glyph {
     Phone,
     Camera,
     Star,
+    Github,
+    Heart,
+    ExternalLink,
     Lock,
     Unlock,
     FolderOpen,
@@ -114,6 +117,9 @@ fn svg(g: Glyph) -> &'static str {
         Rename => icon!("text-cursor-input"),
         Delete | Trash => icon!("trash"),
         Info => icon!("info"),
+        Github => icon!("github"),
+        Heart => icon!("heart"),
+        ExternalLink => icon!("arrow-up-right"),
         Sort => icon!("arrow-up-down"),
         ViewGrid => icon!("layout-grid"),
         ViewList => icon!("list"),
@@ -306,6 +312,17 @@ pub fn paint_entry(painter: &egui::Painter, rect: Rect, entry: &Entry, _dark: bo
     }
 }
 
+/// Paints the icon of a file or folder known only by its name (suggestions, before it is listed).
+pub fn paint_named(painter: &egui::Painter, rect: Rect, name: &str, is_dir: bool) {
+    let p = Palette::of(painter.ctx());
+    if is_dir {
+        paint(painter, rect, Glyph::Folder, Style::Solid, p.folder);
+    } else {
+        let kind = FileKind::from_name(name);
+        paint(painter, rect, kind_glyph(kind), Style::Filled, tone(kind, &p));
+    }
+}
+
 /// Kind colours a little softer on dark, a little deeper on light, as Apple's system colours are.
 fn tone(kind: FileKind, p: &Palette) -> Color32 {
     let c = kind_color(kind);
@@ -380,7 +397,7 @@ mod tests {
                 assert!(tree.is_ok(), "{} does not parse", path.display());
             }
         }
-        for glyph in [Glyph::Folder, Glyph::FileImage, Glyph::Settings] {
+        for glyph in [Glyph::Folder, Glyph::FileImage, Glyph::Settings, Glyph::Github, Glyph::Heart, Glyph::ExternalLink] {
             for style in [Style::Outline, Style::Filled, Style::Solid] {
                 let image = rasterize(glyph, style, 48).unwrap();
                 assert!(image.pixels().iter().any(|p| p.a() > 0), "{glyph:?} renders blank");

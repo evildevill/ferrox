@@ -153,7 +153,7 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
             icons::paint_entry(&painter, icon, &entry, p.dark);
             let name_rect = Rect::from_min_max(pos2(icon.max.x + 10.0, rect.min.y), pos2(rect.min.x + cols.name - PAD, rect.max.y));
             if !inline_rename(ui, pane, &entry, name_rect.expand2(vec2(4.0, -3.0)), v) {
-                cell(ui, &painter, name_rect, &entry.name, if dim { p.text3 } else { p.text }, theme::BODY);
+                cell(ui, &painter, name_rect, entry.display_name(), if dim { p.text3 } else { p.text }, theme::BODY);
             }
             let mut x = rect.min.x + cols.name;
             for c in &cols.rest {
@@ -281,7 +281,8 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                 let name_rect = Rect::from_min_max(pos2(rect.min.x + 6.0, icon_rect.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
                 if !inline_rename(ui, pane, &entry, name_rect.with_max_y(name_rect.min.y + 24.0), v) {
                     let color = if is_cut(v, &entry) { p.text3 } else { p.text };
-                    let mut job = egui::text::LayoutJob::simple(entry.name.clone(), theme::body(12.5), color, name_rect.width());
+                    let mut job =
+                        egui::text::LayoutJob::simple(entry.display_name().to_string(), theme::body(12.5), color, name_rect.width());
                     job.halign = egui::Align::Center;
                     job.wrap.max_rows = 2;
                     job.wrap.break_anywhere = true;
@@ -378,7 +379,7 @@ fn item_interaction(ui: &mut egui::Ui, resp: &egui::Response, pane: &mut Pane, e
 }
 
 fn tooltip(e: &Entry) -> String {
-    let mut s = e.name.clone();
+    let mut s = e.display_name().to_string();
     if !e.is_dir() {
         s.push_str(&format!("\n{} · {}", e.file_kind.label(), format::size(e.size)));
     }
@@ -394,7 +395,7 @@ fn inline_rename(ui: &mut egui::Ui, pane: &mut Pane, entry: &Entry, rect: Rect, 
     }
     let id = egui::Id::unique(("rename", pane.id));
     let fresh = ui.memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    let resp = ui.put(rect, egui::TextEdit::singleline(text).id(id).margin(egui::Margin::symmetric(4, 2)));
+    let resp = ui.put(rect, egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER).id(id).margin(egui::Margin::symmetric(4, 2)));
     if fresh {
         // Select the name without its extension, as every file manager does.
         resp.request_focus();

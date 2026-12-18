@@ -106,7 +106,7 @@ font (Inter, Adwaita Sans, Ubuntu Sans, Cantarell) or Noto Sans.
 
 ## Locking
 
-`ferrox_fs::vault` seals an item into `Locked-<random>.ferrox-lock`:
+`ferrox_fs::vault` seals an item into `<name>.ferrox-lock` (`<name> (2).ferrox-lock`… when taken; `Locked-<random>.ferrox-lock` when names are hidden or too long):
 
 ```
 header (73 bytes, plain)   "FERROXLK" · version 1 · flags · Argon2 memory/passes/lanes · salt 16 · device key id 16 · nonce 19

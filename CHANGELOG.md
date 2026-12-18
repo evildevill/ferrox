@@ -4,6 +4,16 @@
 
 First release.
 
+- **About** in Settings: Ferrox's version and licence, its creator (GitHub, hackerwasii.com, wasii.dev) and
+  a link to support its development on Patreon.
+- **Path suggestions**: typing in the location bar lists the matching folders and files of the
+  folder being typed (absolute, `~/` or relative to the open folder), folders first, the matched
+  part in bold; before any `/` the sidebar's places, bookmarks and devices are offered too. The
+  best match shows greyed after the cursor: Tab or → takes it (a folder keeps its `/`, so Tab, Tab
+  walks down a tree), ↑ ↓ choose, Enter opens, Escape closes the list. Folders are read in the
+  background, so a slow phone or share never holds up typing.
+- Text fields: text sits centred in every field (it hugged the top edge of rename, dialogs and the
+  location bar), and New folder / New file select the suggested name so typing replaces it.
 - **Phones, cameras and USB drives in the sidebar**: a new *Devices* section lists what is connected, as
   the desktop sees it (Android phones, iPhones, cameras, USB sticks, memory cards, discs, network shares),
   mounted or not. Click to open (mounting first if needed), browse, copy, rename and delete as anywhere
@@ -33,8 +43,8 @@ First release.
 - **Faster when idle**: Ferrox redrew its window continuously (the title was re-sent every frame), using
   about 40% of a CPU core doing nothing; now it is about 1%.
 - **Lock with a PIN** (`Ctrl+Shift+L`, `Ctrl+Shift+U` or open to unlock): any file or folder is sealed under a
-  6–8 digit PIN into one `Locked-xxxxxx.ferrox-lock` file; its name and contents can't be read from a
-  terminal. Argon2id (512 MiB, 2 passes) and XChaCha20-Poly1305 in the STREAM construction; "Lock to this
+  6–8 digit PIN into one `<name>.ferrox-lock` file (shown under its own name with a lock; *Hide names of
+  locked items* gives random `Locked-xxxxxx` names instead); its contents can't be read from a terminal. Argon2id (512 MiB, 2 passes) and XChaCha20-Poly1305 in the STREAM construction; "Lock to this
   computer only" adds a device key. Repeated digits and runs like 123456 are refused; the original is
   deleted only after the locked file verified; cached thumbnails of locked files are cleared.
 - New look, modelled on rustyfiles' Fluent design: Ferrox draws its own title bar with the tabs and

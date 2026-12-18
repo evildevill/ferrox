@@ -1,9 +1,10 @@
-//! Locking: a file or folder sealed under a PIN into one `Locked-xxxxxx.ferrox-lock` file.
+//! Locking: a file or folder sealed under a PIN into one `<name>.ferrox-lock` file.
 //!
-//! Nothing about the item can be read without the PIN, not even its name: the item, its name
-//! and, for a folder, every name, permission and date inside it travel as a tar stream inside
-//! the encryption. From a terminal a locked item is a file of random-looking bytes with a random
-//! name.
+//! Nothing inside the item can be read without the PIN: its content and, for a folder, every
+//! name, permission and date inside it travel as a tar stream inside the encryption, together
+//! with the item's own name (which unlocking restores). The locked file is named after the item
+//! so it can be found again; with [`lock`]'s `hide_name` it gets a random `Locked-xxxxxx` name
+//! instead, and then nothing at all about the item shows without the PIN.
 //!
 //! # Cryptography
 //! - **Key:** Argon2id (RFC 9106) from the PIN and a random 16-byte salt, 512 MiB and 2 passes,
@@ -462,28 +463,58 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 
 // ── lock and unlock ─────────────────────────────────────────────────────────────────────────
 
-/// Seals `path` (file, link or folder) under `pin`, deletes it, and returns the locked file.
-pub fn lock(path: &Path, pin: &Pin, device: Option<&DeviceKey>, ctl: &Ctl) -> Result<PathBuf, VaultError> {
-    lock_with(path, pin, device, KdfParams::DEFAULT, ctl)
+/// Seals `path` (file, link or folder) under `pin`, deletes it, and returns the locked file:
+/// `<name>.ferrox-lock` beside it, or with `hide_name` a random `Locked-xxxxxx.ferrox-lock`.
+pub fn lock(path: &Path, pin: &Pin, device: Option<&DeviceKey>, hide_name: bool, ctl: &Ctl) -> Result<PathBuf, VaultError> {
+    lock_with(path, pin, device, hide_name, KdfParams::DEFAULT, ctl)
 }
 
-fn lock_with(path: &Path, pin: &Pin, device: Option<&DeviceKey>, kdf: KdfParams, ctl: &Ctl) -> Result<PathBuf, VaultError> {
+/// The longest file name most Linux file systems take, in bytes.
+const NAME_MAX: usize = 255;
+
+/// The `n`th choice of name for the locked `name`: `name.ferrox-lock`, then `name (2).ferrox-lock`…
+/// `None` when it would be too long to be a file name.
+fn shown_name(name: &std::ffi::OsStr, n: u32) -> Option<std::ffi::OsString> {
+    let mut out = name.to_os_string();
+    if n > 1 {
+        out.push(format!(" ({n})"));
+    }
+    out.push(format!(".{LOCKED_EXT}"));
+    (out.len() <= NAME_MAX).then_some(out)
+}
+
+fn lock_with(
+    path: &Path,
+    pin: &Pin,
+    device: Option<&DeviceKey>,
+    hide_name: bool,
+    kdf: KdfParams,
+    ctl: &Ctl,
+) -> Result<PathBuf, VaultError> {
     let meta = fs::symlink_metadata(path)?;
     check_lockable(path, &meta)?;
     let parent = path.parent().ok_or(VaultError::Refused("Can't lock this item"))?;
     let header = Header::new(kdf, device)?;
     let cipher = derive(pin, &header, device)?;
     let part = seal(path, parent, &header, &cipher, ctl)?;
+    let name = path.file_name().ok_or(VaultError::Refused("Can't lock this item"))?;
+    // Moved into place without replacing anything: a name that turns out taken (even by
+    // something made a moment ago) moves on to the next.
+    let mut n = 1;
     let dest = loop {
-        let candidate = parent.join(format!("Locked-{}.{LOCKED_EXT}", random_hex(3)?));
-        if fs::symlink_metadata(&candidate).is_err() {
-            break candidate;
+        let candidate = match (hide_name, shown_name(name, n)) {
+            (false, Some(shown)) => parent.join(shown),
+            _ => parent.join(format!("Locked-{}.{LOCKED_EXT}", random_hex(3)?)),
+        };
+        match crate::sys::rename_noreplace(&part, &candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                return Err(e.into());
+            }
         }
     };
-    if let Err(e) = crate::sys::rename_noreplace(&part, &dest) {
-        let _ = fs::remove_file(&part);
-        return Err(e.into());
-    }
     sync_dir(parent);
     let files = if meta.is_dir() { files_in(path) } else { vec![path.to_path_buf()] };
     crate::jobs::remove_all(path)?;
@@ -898,7 +929,37 @@ mod tests {
     }
 
     fn lock_fast(path: &Path, p: &str, device: Option<&DeviceKey>) -> PathBuf {
-        lock_with(path, &pin(p), device, FAST, &Job::new().ctl()).unwrap()
+        lock_with(path, &pin(p), device, true, FAST, &Job::new().ctl()).unwrap()
+    }
+
+    #[test]
+    fn locked_file_keeps_the_name_unless_hidden() {
+        let t = TempDir::new("vault-names");
+        let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+        let ctl = Job::new();
+
+        let f = t.path().join("report.pdf");
+        fs::write(&f, b"one").unwrap();
+        let first = lock_with(&f, &pin("482915"), None, false, FAST, &ctl.ctl()).unwrap();
+        assert_eq!(name(&first), "report.pdf.ferrox-lock");
+
+        // Another item of the same name doesn't replace the first.
+        fs::write(&f, b"two").unwrap();
+        let second = lock_with(&f, &pin("482915"), None, false, FAST, &ctl.ctl()).unwrap();
+        assert_eq!(name(&second), "report.pdf (2).ferrox-lock");
+        assert!(first.exists());
+
+        // The real name comes back from inside the encryption, whatever the locked file is called.
+        let back = unlock(&second, &pin("482915"), None, &ctl.ctl()).unwrap();
+        assert_eq!((name(&back), fs::read(&back).unwrap()), ("report.pdf".to_string(), b"two".to_vec()));
+
+        // A name with no room for the extension gets a random one, as does a hidden one.
+        let long = t.path().join("x".repeat(250));
+        fs::write(&long, b"long").unwrap();
+        assert!(name(&lock_with(&long, &pin("482915"), None, false, FAST, &ctl.ctl()).unwrap()).starts_with("Locked-"));
+        let d = t.path().join("Private");
+        fs::create_dir(&d).unwrap();
+        assert!(name(&lock_with(&d, &pin("482915"), None, true, FAST, &ctl.ctl()).unwrap()).starts_with("Locked-"));
     }
 
     fn only_entry(dir: &Path) -> PathBuf {
@@ -1026,7 +1087,7 @@ mod tests {
         fs::write(&f, vec![1u8; 2 * SEGMENT]).unwrap();
         let job = Job::new();
         job.cancel.store(true, Ordering::Relaxed);
-        let err = lock_with(&f, &pin("482915"), None, FAST, &job.ctl()).unwrap_err();
+        let err = lock_with(&f, &pin("482915"), None, true, FAST, &job.ctl()).unwrap_err();
         assert!(matches!(err, VaultError::Cancelled), "{err:?}");
         assert_eq!(only_entry(t.path()), f, "no partial file left");
     }
@@ -1050,9 +1111,9 @@ mod tests {
         let f = t.path().join("a.txt");
         fs::write(&f, b"x").unwrap();
         let locked = lock_fast(&f, "482915", None);
-        assert!(matches!(lock_with(&locked, &pin("482915"), None, FAST, &Job::new().ctl()), Err(VaultError::AlreadyLocked)));
+        assert!(matches!(lock_with(&locked, &pin("482915"), None, true, FAST, &Job::new().ctl()), Err(VaultError::AlreadyLocked)));
         if let Some(home) = dirs::home_dir() {
-            assert!(matches!(lock_with(&home, &pin("482915"), None, FAST, &Job::new().ctl()), Err(VaultError::Refused(_))));
+            assert!(matches!(lock_with(&home, &pin("482915"), None, true, FAST, &Job::new().ctl()), Err(VaultError::Refused(_))));
         }
         let junk = t.path().join("junk.ferrox-lock2");
         fs::write(&junk, vec![0u8; 200]).unwrap();
@@ -1085,7 +1146,7 @@ mod session_tests {
         fs::create_dir(&d).unwrap();
         fs::write(d.join("diary.txt"), "day one").unwrap();
         let (c, p) = ctl_parts();
-        lock_with(&d, &Pin::new("482915").unwrap(), None, FAST, &Ctl { cancel: &c, progress: &p }).unwrap()
+        lock_with(&d, &Pin::new("482915").unwrap(), None, true, FAST, &Ctl { cancel: &c, progress: &p }).unwrap()
     }
 
     #[test]
@@ -1174,7 +1235,7 @@ mod session_tests {
         fs::write(&f, "x").unwrap();
         let (c, p) = ctl_parts();
         let ctl = Ctl { cancel: &c, progress: &p };
-        let locked = lock_with(&f, &Pin::new("482915").unwrap(), None, FAST, &ctl).unwrap();
+        let locked = lock_with(&f, &Pin::new("482915").unwrap(), None, true, FAST, &ctl).unwrap();
         let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
         let roots = [s.root().to_path_buf()];
         assert_eq!(in_use(&roots), [false]);

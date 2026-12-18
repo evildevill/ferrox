@@ -11,6 +11,7 @@
 //! └──────────────────────────────────────────────────────────────────────────┘
 //! ```
 
+pub mod address;
 mod commandbar;
 pub mod dialogs;
 pub mod files;
