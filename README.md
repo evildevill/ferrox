@@ -28,7 +28,6 @@
   <img src="docs/screenshots/hero.png" alt="Ferrox in light mode showing previews of photos, a PDF, a video, a font and text files in grid view, in front of Ferrox in dark mode showing a details list with the preview pane" width="100%">
 </p>
 
-Ferrox brings the model of [rustyfiles](https://github.com/gelenmedya/rustyfiles) (Windows and macOS) to Linux.
 Everything that touches the disk runs off the window's thread, so a slow USB stick or a folder of 100,000 files
 never freezes the window. It speaks the desktop's own standards: its Trash, thumbnails and "Open with" are the
 same ones Nautilus, Dolphin and Thunar use, so you can switch without losing anything.
