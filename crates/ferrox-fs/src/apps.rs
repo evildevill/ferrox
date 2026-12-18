@@ -29,7 +29,7 @@ pub struct AppDb {
     added: HashMap<String, Vec<String>>,
 }
 
-fn data_dirs() -> Vec<PathBuf> {
+pub(crate) fn data_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     let home = dirs::home_dir().unwrap_or_default();
     v.push(std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")));
@@ -46,6 +46,33 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 impl AppDb {
+    /// Only the MIME type tables (globs and subclasses), without reading any applications.
+    pub fn mime_types() -> AppDb {
+        let mut db = AppDb::default();
+        for d in data_dirs().iter().rev() {
+            if let Ok(t) = std::fs::read_to_string(d.join("mime/globs2")) {
+                db.add_globs(&t);
+            }
+            if let Ok(t) = std::fs::read_to_string(d.join("mime/subclasses")) {
+                db.add_subclasses(&t);
+            }
+        }
+        db
+    }
+
+    /// `mime` and the types it is a kind of, nearest first (`text/x-rust`, `text/plain`).
+    pub fn mime_chain(&self, mime: &str) -> Vec<String> {
+        let mut chain = vec![mime.to_string()];
+        let mut i = 0;
+        while i < chain.len() && chain.len() < 16 {
+            if let Some(ps) = self.parents.get(&chain[i]) {
+                chain.extend(ps.iter().filter(|p| !chain.contains(p)).cloned().collect::<Vec<_>>());
+            }
+            i += 1;
+        }
+        chain
+    }
+
     pub fn load() -> AppDb {
         let mut db = AppDb::default();
         let dirs = data_dirs();

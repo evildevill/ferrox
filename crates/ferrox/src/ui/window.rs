@@ -19,13 +19,18 @@ fn maximized(ctx: &egui::Context) -> bool {
 /// The window's background: rounded with a hairline edge when we draw the frame and it floats.
 pub fn background(ui: &egui::Ui, p: &Palette, own_frame: bool) {
     let rect = ui.ctx().content_rect();
-    let floating = own_frame && !maximized(ui.ctx());
-    let (radius, stroke) = if floating {
-        (CORNER, Stroke::new(1.0, if p.dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(40) }))
+    let radius = corner(ui.ctx(), own_frame);
+    let stroke = if radius > 0 {
+        Stroke::new(1.0, if p.dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(40) })
     } else {
-        (0, Stroke::NONE)
+        Stroke::NONE
     };
     ui.painter().rect(rect, CornerRadius::same(radius), p.shell, stroke, StrokeKind::Inside);
+}
+
+/// The window's corner radius: rounded while it floats in our own frame, square otherwise.
+pub fn corner(ctx: &egui::Context, own_frame: bool) -> u8 {
+    if own_frame && !maximized(ctx) { CORNER } else { 0 }
 }
 
 /// Resizing from the window's edges and corners; call after everything else is drawn so the

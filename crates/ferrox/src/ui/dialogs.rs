@@ -647,7 +647,7 @@ fn properties(ctx: &egui::Context, p: &mut Props) -> bool {
 
         form::section(ui, "Details", |rows| {
             if single {
-                form::fact(rows, "Location", p.paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default());
+                form::fact(rows, "Location", p.paths[0].parent().map(super::address::tilde).unwrap_or_default());
                 if let Some(Ok(target)) = entry.filter(|e| e.is_symlink()).map(|_| std::fs::read_link(&p.paths[0])) {
                     form::fact(rows, "Link to", target.display().to_string());
                 }

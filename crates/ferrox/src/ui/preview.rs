@@ -84,6 +84,19 @@ fn read(path: &Path, max_side: u32) -> Loaded {
     {
         return Loaded::Text(t);
     }
+    if kind == FileKind::Locked || !path.is_file() {
+        return Loaded::Nothing;
+    }
+    // PDFs, videos, album covers, fonts, office files: what the thumbnailers make.
+    if let Some(img) = ferrox_fs::thumbs::thumbnail(path, max_side.min(512)) {
+        return Loaded::Image(crate::worker::to_color_image(&img));
+    }
+    // An office document without a picture of itself: its text.
+    if matches!(kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation)
+        && let Some(t) = ferrox_fs::preview::document_text(path, TEXT_LIMIT)
+    {
+        return Loaded::Text(t);
+    }
     Loaded::Nothing
 }
 
@@ -153,7 +166,9 @@ pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
     let (frame, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 190.0), egui::Sense::hover());
     ui.painter().rect_filled(frame, theme::RADIUS, p.control);
     match &app.preview.content {
-        Content::Image(tex) => icons::paint_thumbnail(ui.painter(), frame.shrink(10.0), tex),
+        Content::Image(tex) => {
+            icons::paint_thumbnail(ui.painter(), frame.shrink(10.0), tex);
+        }
         Content::Loading(_) => {
             ui.put(egui::Rect::from_center_size(frame.center(), egui::vec2(20.0, 20.0)), egui::Spinner::new());
         }
@@ -176,7 +191,7 @@ pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
     }
     facts.push(("Modified", format::date_full(entry.modified_ms)));
     if let Some(parent) = entry.path.parent() {
-        facts.push(("Location", parent.display().to_string()));
+        facts.push(("Location", super::address::tilde(parent)));
     }
     ui.spacing_mut().interact_size.y = 16.0;
     egui::Grid::new("preview-facts").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {

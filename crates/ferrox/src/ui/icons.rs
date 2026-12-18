@@ -54,6 +54,8 @@ pub enum Glyph {
     Camera,
     Star,
     Github,
+    Sun,
+    Moon,
     Heart,
     ExternalLink,
     Lock,
@@ -118,6 +120,8 @@ fn svg(g: Glyph) -> &'static str {
         Delete | Trash => icon!("trash"),
         Info => icon!("info"),
         Github => icon!("github"),
+        Sun => icon!("sun"),
+        Moon => icon!("moon"),
         Heart => icon!("heart"),
         ExternalLink => icon!("arrow-up-right"),
         Sort => icon!("arrow-up-down"),
@@ -339,16 +343,69 @@ fn paint_link_badge(painter: &egui::Painter, rect: Rect, broken: bool) {
 }
 
 /// A thumbnail fitted into `rect`, rounded, with a hairline edge so light images keep their shape.
-pub fn paint_thumbnail(painter: &egui::Painter, rect: Rect, tex: &egui::TextureHandle) {
+/// A page with the opening lines of a text file or document, and a label with its type.
+pub fn paint_page(painter: &egui::Painter, rect: Rect, text: &str, entry: &Entry) {
+    let p = Palette::of(painter.ctx());
+    let h = rect.height() * 0.96;
+    let page = Rect::from_center_size(rect.center(), vec2(h * 0.78, h));
+    let radius = CornerRadius::same(if h > 60.0 { 5 } else { 3 });
+    // A soft shadow under paper that stays white, as a printed page would, in either theme.
+    painter.rect_filled(page.translate(vec2(0.0, 1.5)).expand(0.5), radius, Color32::from_black_alpha(if p.dark { 90 } else { 26 }));
+    painter.rect(page, radius, Color32::from_rgb(0xFC, 0xFC, 0xFB), Stroke::new(1.0, Color32::from_black_alpha(30)), StrokeKind::Inside);
+
+    // The text, small enough that a page's worth of it shows; code in a fixed-width face.
+    let pad = (page.width() * 0.09).max(3.0);
+    let size = (page.height() * 0.052).clamp(3.0, 9.0);
+    let font = if entry.file_kind == FileKind::Code { egui::FontId::monospace(size) } else { egui::FontId::proportional(size) };
+    let ink = Color32::from_rgb(0x3C, 0x3C, 0x43);
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, ink, f32::INFINITY);
+    job.wrap.max_width = f32::INFINITY;
+    let galley = painter.ctx().fonts_mut(|f| f.layout_job(job));
+    let inner = page.shrink(pad);
+    painter.with_clip_rect(inner.intersect(painter.clip_rect())).galley(inner.min, galley, ink);
+
+    // The type label at the foot, in the kind's colour: "TXT", "RS", "DOCX".
+    let ext = entry.extension().to_uppercase();
+    if !ext.is_empty() && ext.len() <= 5 {
+        let font = egui::FontId::new((page.height() * 0.1).clamp(7.0, 12.0), egui::FontFamily::Name("strong".into()));
+        let label = painter.layout_no_wrap(ext, font.clone(), Color32::WHITE);
+        let size = label.size() + vec2(8.0, 2.0);
+        let pill = Rect::from_min_size(pos2(page.min.x + pad * 0.6, page.max.y - pad * 0.6 - size.y), size);
+        // A band of paper behind the label, so the text above fades out under it rather than touching.
+        painter.rect_filled(
+            Rect::from_min_max(pos2(page.min.x + 1.0, pill.min.y - 3.0), pos2(page.max.x - 1.0, page.max.y - 1.0)),
+            CornerRadius { nw: 0, ne: 0, sw: radius.sw, se: radius.se },
+            Color32::from_rgb(0xFC, 0xFC, 0xFB),
+        );
+        painter.rect_filled(pill, CornerRadius::same(3), kind_color(entry.file_kind));
+        painter.galley(pill.center() - label.size() / 2.0, label, Color32::WHITE);
+    }
+}
+
+/// A round play mark in the middle of a video's picture.
+pub fn paint_play_badge(painter: &egui::Painter, shown: Rect) {
+    let r = (shown.width().min(shown.height()) * 0.18).clamp(8.0, 20.0);
+    let c = shown.center();
+    painter.circle(c, r, Color32::from_black_alpha(120), Stroke::new(1.0, Color32::from_white_alpha(170)));
+    let t = r * 0.42;
+    let tri = vec![c + vec2(-t * 0.7, -t), c + vec2(t * 1.05, 0.0), c + vec2(-t * 0.7, t)];
+    painter.add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+}
+
+/// Paints a thumbnail fitted into `rect`; returns where the picture went.
+pub fn paint_thumbnail(painter: &egui::Painter, rect: Rect, tex: &egui::TextureHandle) -> Rect {
     let size = tex.resolution_vec2();
     let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.0);
     let r = Rect::from_center_size(rect.center(), size * scale);
     let radius = CornerRadius::same(if r.width().min(r.height()) > 40.0 { 6 } else { 2 });
+    // Paper behind see-through pictures (icons, fonts, drawings), which are mostly dark ink.
+    painter.rect_filled(r, radius, Color32::from_rgb(0xFC, 0xFC, 0xFB));
     painter.add(
         egui::epaint::RectShape::filled(r, radius, Color32::WHITE)
             .with_texture(tex.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
     );
     painter.rect_stroke(r, radius, Stroke::new(1.0, Color32::from_black_alpha(36)), StrokeKind::Inside);
+    r
 }
 
 // ── buttons ─────────────────────────────────────────────────────────────────────────────────
@@ -397,7 +454,9 @@ mod tests {
                 assert!(tree.is_ok(), "{} does not parse", path.display());
             }
         }
-        for glyph in [Glyph::Folder, Glyph::FileImage, Glyph::Settings, Glyph::Github, Glyph::Heart, Glyph::ExternalLink] {
+        for glyph in
+            [Glyph::Folder, Glyph::FileImage, Glyph::Settings, Glyph::Github, Glyph::Heart, Glyph::ExternalLink, Glyph::Sun, Glyph::Moon]
+        {
             for style in [Style::Outline, Style::Filled, Style::Solid] {
                 let image = rasterize(glyph, style, 48).unwrap();
                 assert!(image.pixels().iter().any(|p| p.a() > 0), "{glyph:?} renders blank");

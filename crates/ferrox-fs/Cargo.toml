@@ -21,5 +21,6 @@ argon2.workspace = true
 chacha20poly1305.workspace = true
 aead-stream.workspace = true
 tar.workspace = true
+zip.workspace = true
 zeroize.workspace = true
 getrandom.workspace = true

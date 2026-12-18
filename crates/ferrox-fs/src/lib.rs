@@ -17,6 +17,7 @@ pub mod props;
 pub mod search;
 #[allow(unsafe_code)]
 mod sys;
+pub mod thumbnailers;
 pub mod thumbs;
 pub mod trash;
 pub mod vault;

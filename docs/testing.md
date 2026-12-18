@@ -25,10 +25,12 @@ this machine (about 0.8 s here); keep it near a second when changing `KdfParams:
 `FERROX_SCREENSHOT=out.png` saves the window after it has settled and quits, so a layout can be checked
 without clicking. `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs actions first (names as in
 `actions.rs`), to show a selection, a dialog or dual pane. `FERROX_SCREENSHOT_INPUT` plays input first, one
-step a frame: `click@x,y`, `right@x,y`, `move@x,y`, `type@text`, `key@Enter`, `wait@ms` (for example
+step a frame: `click@x,y`, `right@x,y`, `move@x,y`, `press@x,y` / `release@x,y`, `scroll@-200` (points),
+`wheel@-1` (notches), `type@text`, `key@Enter` or `key@ctrl+shift+N`, `wait@ms` (for example
 `"right@300,216; move@330,300"` shows the context menu). Combine with `FERROX_CONFIG_DIR` and a
 hand-written `settings.toml` for a given state (grid view, light theme, preview pane). The README's
-screenshots are made this way, in a throwaway `HOME` so no real paths show.
+screenshot is made this way, in a throwaway `HOME` so no real paths show, with a `gio` on `PATH` that
+reports no devices so no phone or drive names show either.
 
 Measured on the development machine (release build, 12 threads, NVMe): a folder of 100,000 files is listed,
 sorted and drawn, from a cold start of the process to the saved screenshot, in **0.64 s**. Left alone, the

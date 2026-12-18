@@ -3,6 +3,7 @@
 //! its folder.
 
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use ferrox_core::Theme;
 use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
@@ -28,7 +29,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
         }
         ui.add_space(2.0);
 
-        let reserved = 40.0 + if own_frame { 60.0 } else { 0.0 };
+        let reserved = 40.0 + SWITCH_W + 16.0 + if own_frame { 60.0 } else { 0.0 };
         let room = (ui.available_width() - reserved).max(120.0);
         let width = (room / app.tabs.len() as f32 - 4.0).clamp(96.0, 230.0);
         let closable = app.tabs.len() > 1;
@@ -39,11 +40,56 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
             app.queue.push(Cmd::Run(Action::NewTab));
         }
 
+        // The theme switch at the right end; the space before it drags the window.
+        let rest = ui.available_rect_before_wrap();
+        let switch = Rect::from_center_size(pos2(rest.max.x - 12.0 - SWITCH_W / 2.0, rest.center().y), vec2(SWITCH_W, SWITCH_H));
         if own_frame {
-            let rest = ui.available_rect_before_wrap();
-            window::drag_area(ui, rest);
+            window::drag_area(ui, Rect::from_min_max(rest.min, pos2(switch.min.x - 8.0, rest.max.y)));
+        }
+        if theme_switch(ui, &p, switch).clicked() {
+            let to = if p.dark { Theme::Light } else { Theme::Dark };
+            super::start_theme_fade(ui.ctx(), app.own_frame);
+            app.settings.theme = to;
+            app.queue.push(Cmd::SettingsChanged);
         }
     });
+}
+
+const SWITCH_W: f32 = 58.0;
+const SWITCH_H: f32 = 28.0;
+
+/// Light or dark: a pill with a sun and a moon, and a knob that slides to the one in effect.
+fn theme_switch(ui: &mut egui::Ui, p: &Palette, rect: Rect) -> egui::Response {
+    let resp = ui.interact(rect, egui::Id::unique("theme-switch"), Sense::click());
+    let resp = resp.on_hover_text(if p.dark { "Switch to light mode" } else { "Switch to dark mode" });
+    let t = ui.ctx().animate_bool_with_time_and_easing(resp.id, p.dark, 0.28, egui::emath::easing::cubic_in_out);
+    let painter = ui.painter();
+    let radius = egui::CornerRadius::same((SWITCH_H / 2.0) as u8);
+    let track = if resp.hovered() { p.lens } else { p.control };
+    painter.rect(rect, radius, track, Stroke::new(1.0, p.border), StrokeKind::Inside);
+
+    // The knob, with a soft shadow, over the sun (0) or the moon (1).
+    let r = SWITCH_H / 2.0 - 3.0;
+    let left = pos2(rect.min.x + 3.0 + r, rect.center().y);
+    let right = pos2(rect.max.x - 3.0 - r, rect.center().y);
+    let knob = left.lerp(right, t);
+    let knob_fill = if p.dark { egui::Color32::from_rgb(0x3A, 0x3A, 0x40) } else { egui::Color32::WHITE };
+    painter.circle_filled(knob + vec2(0.0, 1.0), r + 0.5, egui::Color32::from_black_alpha(if p.dark { 70 } else { 34 }));
+    painter.circle_filled(knob, r, knob_fill);
+
+    // The icons: the active one bright on the knob, the other quiet on the track.
+    let sun = egui::Color32::from_rgb(0xF5, 0xA6, 0x23);
+    let moon = egui::Color32::from_rgb(0xA8, 0xB4, 0xFF);
+    let icon = |at: egui::Pos2, glyph, active: f32, color: egui::Color32| {
+        let c = p.text3.lerp_to_gamma(color, active);
+        paint_glyph(painter, Rect::from_center_size(at, vec2(13.0, 13.0)), glyph, c);
+    };
+    icon(left, Glyph::Sun, 1.0 - t, sun);
+    icon(right, Glyph::Moon, t, moon);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32, closable: bool) {

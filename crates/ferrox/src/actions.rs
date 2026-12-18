@@ -254,6 +254,18 @@ impl Action {
         (m.ctrl || m.alt || matches!(shortcut.logical_key, Key::F1 | Key::F5 | Key::F6)) && !editing
     }
 
+    /// Every key-press shortcut and its action, most specific first. egui matches Shift and Alt
+    /// loosely (Ctrl+Shift+N also matches Ctrl+N), so Ctrl+Shift+N must be tried, and consumed,
+    /// before Ctrl+N gets a chance at it.
+    pub fn shortcut_table() -> Vec<(Action, KeyboardShortcut)> {
+        let mut table: Vec<(Action, KeyboardShortcut)> =
+            Action::ALL.iter().filter(|a| !a.is_clipboard()).flat_map(|&a| a.shortcuts().iter().map(move |sc| (a, *sc))).collect();
+        let weight = |m: Modifiers| u8::from(m.ctrl || m.command) + u8::from(m.shift) + u8::from(m.alt);
+        // Stable: equally specific shortcuts keep the order of `ALL`.
+        table.sort_by_key(|(_, sc)| std::cmp::Reverse(weight(sc.modifiers)));
+        table
+    }
+
     /// Clipboard actions arrive as egui's Copy/Cut/Paste events, not key presses (see `app::input`).
     pub fn is_clipboard(self) -> bool {
         matches!(self, Action::Copy | Action::Cut | Action::Paste)
@@ -283,6 +295,31 @@ pub fn format_shortcut(s: &KeyboardShortcut) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// Presses each shortcut in a headless egui context, as `app::input` reads them, and checks
+    /// that exactly its own action fires: Ctrl+Shift+N is New folder, not New window.
+    #[test]
+    fn each_shortcut_fires_only_its_own_action() {
+        use eframe::egui::{self, Event, RawInput};
+        let ctx = egui::Context::default();
+        let table = Action::shortcut_table();
+        for &(want, sc) in &table {
+            let event = Event::Key { key: sc.logical_key, physical_key: None, pressed: true, repeat: false, modifiers: sc.modifiers };
+            let raw = RawInput { events: vec![event], ..Default::default() };
+            let mut fired = Vec::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.input_mut(|i| {
+                    for (a, s) in &table {
+                        if i.consume_shortcut(s) {
+                            fired.push(*a);
+                        }
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            assert_eq!(fired, [want], "{} fired {fired:?}", format_shortcut(&sc));
+        }
+    }
 
     #[test]
     fn every_action_listed_once_and_shortcuts_unique() {

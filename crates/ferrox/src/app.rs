@@ -421,14 +421,9 @@ impl FerroxApp {
         let typing = ctx.egui_wants_keyboard_input();
         let mut fired = Vec::new();
         ctx.input_mut(|i| {
-            for &action in Action::ALL {
-                if action.is_clipboard() {
-                    continue;
-                }
-                for sc in action.shortcuts() {
-                    if (!typing || action.works_while_typing(sc)) && i.consume_shortcut(sc) {
-                        fired.push(action);
-                    }
+            for (action, sc) in Action::shortcut_table() {
+                if (!typing || action.works_while_typing(&sc)) && i.consume_shortcut(&sc) {
+                    fired.push(action);
                 }
             }
         });

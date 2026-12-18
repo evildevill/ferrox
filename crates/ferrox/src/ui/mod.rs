@@ -67,9 +67,49 @@ pub fn draw(app: &mut FerroxApp, ui: &mut egui::Ui) {
 
     dialogs::show(app, ui.ctx());
     toasts(app, ui.ctx(), &p);
+    paint_theme_fade(ui.ctx());
     if own_frame {
         window::resize_edges(ui.ctx());
     }
+}
+
+// ── theme change ────────────────────────────────────────────────────────────────────────────
+//
+// egui can't blend two themes, so a change of theme is dissolved instead: the window's old colour
+// is laid over the new look and fades away in a quarter of a second.
+
+const THEME_FADE: f64 = 0.25;
+
+#[derive(Clone, Copy)]
+struct ThemeFade {
+    start: f64,
+    color: egui::Color32,
+    radius: u8,
+}
+
+/// Call just before the theme changes: remembers the window's colour now.
+pub fn start_theme_fade(ctx: &egui::Context, own_frame: bool) {
+    let p = Palette::of(ctx);
+    // The colour behind everything, made solid so the old look covers the new one fully at first.
+    let color =
+        theme::solid(p.shell, if p.dark { egui::Color32::from_rgb(0x20, 0x20, 0x20) } else { egui::Color32::from_rgb(0xF3, 0xF3, 0xF3) });
+    let fade = ThemeFade { start: ctx.input(|i| i.time), color, radius: window::corner(ctx, own_frame) };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("theme-fade"), fade));
+}
+
+fn paint_theme_fade(ctx: &egui::Context) {
+    let id = egui::Id::unique("theme-fade");
+    let Some(fade) = ctx.data(|d| d.get_temp::<ThemeFade>(id)) else { return };
+    let t = ((ctx.input(|i| i.time) - fade.start) / THEME_FADE) as f32;
+    if t >= 1.0 {
+        ctx.data_mut(|d| d.remove::<ThemeFade>(id));
+        return;
+    }
+    // Eased: quick to begin clearing, gentle at the end.
+    let left = 1.0 - egui::emath::easing::cubic_out(t.clamp(0.0, 1.0));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id));
+    painter.rect_filled(ctx.content_rect(), egui::CornerRadius::same(fade.radius), fade.color.gamma_multiply(left));
+    ctx.request_repaint();
 }
 
 /// The rounded surface the files sit on, with its command bar, status bar and preview pane.

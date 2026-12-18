@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
     // Read before the window exists: it decides who draws the title bar.
     let settings = ferrox_core::Settings::load(&ferrox_core::Settings::default_path());
     let own_frame = !settings.system_titlebar;
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Ferrox")
             .with_decorations(!own_frame)
@@ -55,10 +55,14 @@ fn main() -> eframe::Result {
             .with_app_id(integrate::APP_ID)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([560.0, 360.0])
-            .with_drag_and_drop(true)
-            .with_icon(integrate::window_icon().unwrap_or_default()),
+            .with_drag_and_drop(true),
         ..Default::default()
     };
+    // Wayland takes the icon from the launcher entry and ignores this one, which costs about 20 ms
+    // to draw: only X11 gets it.
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        options.viewport = options.viewport.with_icon(integrate::window_icon().unwrap_or_default());
+    }
     if std::env::var_os("FERROX_SCREENSHOT").is_none() {
         integrate::ensure_launcher();
     }

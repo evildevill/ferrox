@@ -4,6 +4,24 @@
 
 First release.
 
+- **Smooth scrolling**: the file views glide to where the wheel (or the keyboard) sends them instead of
+  jumping, at any frame rate; a click on a row after scrolling no longer jumps the view.
+- **Previews for every kind of file** in the grid and the preview pane: PDFs (first page), videos
+  (a frame, with a play mark), album covers, fonts, SVG/HEIC and anything else the desktop's
+  thumbnailers handle, with `pdftoppm` and `ffmpeg` as fallbacks. Text, code and office documents
+  show as a page of their opening lines, labelled with their type. Thumbnails are shared with other
+  file managers through the freedesktop cache; failures are remembered so nothing is retried.
+- **Faster wheel scrolling**: each notch goes twice as far, and a fast spin speeds up further.
+- **Shortcuts with Shift or Alt work**: Ctrl+Shift+N made a new window instead of a folder,
+  Ctrl+Shift+T opened a new tab instead of reopening one, Ctrl+Alt+D bookmarked instead of
+  duplicating, Ctrl+Shift+L focused the address bar instead of locking. Every shortcut is now
+  tested to run only its own action.
+- **Faster start and steadier frames**: Wayland skips drawing a window icon it never shows (about
+  20 ms); finished thumbnails are uploaded a few milliseconds' worth a frame, and the thumbnail
+  memory is capped at 96 MB however big the folder.
+- **Paths under your home folder read `~/Pictures`** in the preview pane and in Properties.
+- **Theme switch** at the right of the title bar: a sun and moon pill whose knob slides to the theme in
+  effect; switching dissolves the old look into the new one.
 - Releases: every push to `main` publishes the next version automatically (patch +1, or the version set in
   `Cargo.toml` when that is higher), with the commits since the last release as its notes.
 - Settings rows: a long description wraps beside its switch instead of running under it, and an off

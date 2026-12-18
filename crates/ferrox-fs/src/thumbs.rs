@@ -15,8 +15,15 @@ use md5::{Digest, Md5};
 
 /// The spec's two common sizes; we pick by the requested size.
 fn bucket(size: u32) -> (&'static str, u32) {
-    if size <= 128 { ("normal", 128) } else { ("large", 256) }
+    match size {
+        0..=128 => ("normal", 128),
+        129..=256 => ("large", 256),
+        _ => ("x-large", 512),
+    }
 }
+
+/// Where failures are remembered, as the spec asks: per application.
+const FAIL_DIR: &str = "fail/ferrox";
 
 fn cache_root() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
@@ -36,6 +43,15 @@ fn cache_path(uri: &str, dir: &str) -> PathBuf {
 /// A thumbnail of `path` no larger than `size`, from the cache or made now (and cached).
 /// Runs on a worker thread; it reads and decodes files.
 pub fn thumbnail(path: &Path, size: u32) -> Option<RgbaImage> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    let decodable = ferrox_core::FileKind::is_decodable_image(ferrox_core::names::split_ext(&name).1);
+    use ferrox_core::FileKind::{Document, Presentation, Spreadsheet};
+    let office = matches!(ferrox_core::FileKind::from_name(&name), Document | Spreadsheet | Presentation);
+    let tools = crate::thumbnailers::shared();
+    // Anything else needs a thumbnailer (PDFs, videos, fonts...) or a picture inside it (office files).
+    if !decodable && !office && !tools.handles(path) {
+        return None;
+    }
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let abs = std::path::absolute(path).ok()?;
@@ -52,7 +68,28 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<RgbaImage> {
     {
         return Some(img.into_rgba8());
     }
-    let img = crate::preview::load_image(path, px)?;
+    // A thumbnailer that failed on this version of the file isn't run again.
+    let failed = cache_path(&uri, FAIL_DIR);
+    if !decodable
+        && let Ok(bytes) = std::fs::read(&failed)
+        && text_chunk(&bytes, "Thumb::MTime").and_then(|v| v.parse::<u64>().ok()) == Some(mtime)
+    {
+        return None;
+    }
+    let img = if decodable {
+        crate::preview::load_image(path, px)
+    } else {
+        office
+            .then(|| crate::preview::embedded_thumbnail(path).and_then(|b| crate::preview::decode_image(&b, px)))
+            .flatten()
+            .or_else(|| tools.make(path, &uri, px))
+    };
+    let Some(img) = img else {
+        if !decodable && !inside_cache {
+            let _ = store(&failed, &RgbaImage::new(1, 1), &uri, mtime);
+        }
+        return None;
+    };
     if !inside_cache && let Err(e) = store(&cached, &img, &uri, mtime) {
         log::debug!("thumbnail not cached: {e}");
     }
@@ -63,7 +100,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<RgbaImage> {
 pub fn forget(path: &Path) {
     let Ok(abs) = std::path::absolute(path) else { return };
     let uri = file_uri(&abs);
-    for dir in ["normal", "large", "x-large", "xx-large"] {
+    for dir in ["normal", "large", "x-large", "xx-large", FAIL_DIR] {
         let _ = std::fs::remove_file(cache_path(&uri, dir));
     }
 }

@@ -4,7 +4,8 @@
 //! - `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs those actions first.
 //! - `FERROX_SCREENSHOT_INPUT="right@560,246; move@600,300; type@notes; key@Enter; wait@800"` plays
 //!   input, one step per frame: a click (`click@x,y`, `right@x,y`), a press or release of the primary
-//!   button (`press@x,y`, `release@x,y`, for drags), a pointer move, the wheel (`scroll@-200`), typed text, a key press, or a
+//!   button (`press@x,y`, `release@x,y`, for drags), a pointer move, the wheel (`scroll@-200` in
+//!   points, `wheel@-1` in notches), typed text, a key press (`key@F2`, `key@ctrl+shift+N`), or a
 //!   pause in milliseconds.
 
 use std::collections::VecDeque;
@@ -19,11 +20,13 @@ enum Step {
     Move(Pos2),
     /// The wheel turned by this many points (negative scrolls down), over the pointer.
     Scroll(f32),
+    /// Mouse-wheel notches (negative scrolls down), as a wheel sends them.
+    Wheel(f32),
     Click(Pos2, PointerButton),
     /// The primary button pressed (`true`) or released at a point: with moves between, a drag.
     Button(Pos2, bool),
     Type(String),
-    Key(Key),
+    Key(Key, Modifiers),
     Wait(Duration),
 }
 
@@ -79,8 +82,8 @@ impl Shot {
         let e = &mut raw.events;
         match step {
             Step::Move(pos) => e.push(Event::PointerMoved(pos)),
-            Step::Scroll(dy) => e.push(Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
+            Step::Scroll(dy) | Step::Wheel(dy) => e.push(Event::MouseWheel {
+                unit: if matches!(step, Step::Wheel(_)) { egui::MouseWheelUnit::Line } else { egui::MouseWheelUnit::Point },
                 delta: egui::vec2(0.0, dy),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,
@@ -96,9 +99,9 @@ impl Shot {
                 e.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
             }
             Step::Type(text) => e.push(Event::Text(text)),
-            Step::Key(key) => {
+            Step::Key(key, modifiers) => {
                 for pressed in [true, false] {
-                    e.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+                    e.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
                 }
             }
             Step::Wait(d) => self.waiting = Some(Instant::now() + d),
@@ -142,12 +145,30 @@ fn parse(step: &str) -> Option<Step> {
     let step = match verb.trim() {
         "move" => Step::Move(at()?),
         "scroll" => Step::Scroll(arg.trim().parse().ok()?),
+        "wheel" => Step::Wheel(arg.trim().parse().ok()?),
         "click" => Step::Click(at()?, PointerButton::Primary),
         "right" => Step::Click(at()?, PointerButton::Secondary),
         "press" => Step::Button(at()?, true),
         "release" => Step::Button(at()?, false),
         "type" => Step::Type(arg.to_string()),
-        "key" => Step::Key(Key::from_name(arg.trim())?),
+        "key" => {
+            // `key@F2`, or with modifiers: `key@ctrl+shift+N`.
+            let mut parts: Vec<&str> = arg.trim().split('+').collect();
+            let key = Key::from_name(parts.pop()?)?;
+            let mut m = Modifiers::NONE;
+            for part in parts {
+                match part.to_lowercase().as_str() {
+                    "ctrl" => {
+                        m.ctrl = true;
+                        m.command = true;
+                    }
+                    "shift" => m.shift = true,
+                    "alt" => m.alt = true,
+                    _ => None?,
+                }
+            }
+            Step::Key(key, m)
+        }
         "wait" => Step::Wait(Duration::from_millis(arg.trim().parse().ok()?)),
         _ => None?,
     };

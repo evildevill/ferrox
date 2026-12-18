@@ -151,8 +151,8 @@ fn matches(entries: &[(String, bool)], typed: &str, show_hidden: bool) -> Vec<(u
     hits
 }
 
-/// `path` as typed: under home it starts with `~`.
-fn tilde(path: &Path) -> String {
+/// `path` as people write it: under the home folder it starts with `~`.
+pub fn tilde(path: &Path) -> String {
     let home = crate::app::home();
     match path.strip_prefix(&home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),

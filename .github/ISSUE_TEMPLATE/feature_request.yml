@@ -1,0 +1,27 @@
+name: 💡 Feature request
+description: Suggest something Ferrox should do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/evildevill/ferrox/blob/main/docs/roadmap.md) first: it may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+      placeholder: I keep several projects open and can't tell at a glance which tab is which.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: How Ferrox could solve it. Screenshots of other apps that do it well are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead today

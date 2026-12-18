@@ -2,93 +2,116 @@
 
 <p align="center">
   <b>A file manager for Linux that never waits on the disk.</b><br>
-  Tabs, dual panes, a keyboard for everything, and a window that stays responsive on a folder of 100,000 files.<br>
+  Opens a folder of 20,000 files in a second, where GNOME Files takes 2.6, using a quarter of its memory.<br>
   Written from scratch in Rust. One binary for every distribution, Wayland and X11.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dark.png" alt="Ferrox in dark mode: details view with the preview pane" width="49%">
-  <img src="docs/screenshots/light.png" alt="Ferrox in light mode: grid view" width="49%">
+  <a href="https://github.com/evildevill/ferrox/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/evildevill/ferrox?color=e8692a&label=release"></a>
+  <a href="https://github.com/evildevill/ferrox/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/evildevill/ferrox/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/evildevill/ferrox/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/evildevill/ferrox/total?color=4c8bf5"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
+  <a href="https://www.rust-lang.org"><img alt="Rust 1.95+" src="https://img.shields.io/badge/rust-1.95%2B-b7410e?logo=rust"></a>
+  <img alt="Linux: Wayland and X11" src="https://img.shields.io/badge/linux-Wayland%20%7C%20X11-333?logo=linux&logoColor=white">
+  <a href="https://www.patreon.com/hackerwasii"><img alt="Support on Patreon" src="https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white"></a>
 </p>
 
----
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#keyboard">Keyboard</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-Ferrox brings the model of [rustyfiles](https://github.com/gelenmedya/rustyfiles) (Windows and macOS) to Linux:
-everything that touches the disk runs off the window's thread, and it speaks the desktop's own standards, so
-its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Thunar use.
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="Ferrox in light mode showing previews of photos, a PDF, a video, a font and text files in grid view, in front of Ferrox in dark mode showing a details list with the preview pane" width="100%">
+</p>
 
-## Features
+Ferrox brings the model of [rustyfiles](https://github.com/gelenmedya/rustyfiles) (Windows and macOS) to Linux.
+Everything that touches the disk runs off the window's thread, so a slow USB stick or a folder of 100,000 files
+never freezes the window. It speaks the desktop's own standards: its Trash, thumbnails and "Open with" are the
+same ones Nautilus, Dolphin and Thunar use, so you can switch without losing anything.
 
-- **Browsing** — tabs (reopen closed, drag files onto a tab), dual pane, details and grid views, natural sort
-  (`file2` before `file10`), folders first, hidden files on `Ctrl+H`, breadcrumb bar that turns into a text
-  field (`Ctrl+L`, `~` works), back/forward/up, and your tabs reopened at the next start.
-- **Never freezes** — listing, thumbnails, searches, folder sizes and every copy run in the background.
-  Only the rows on screen are drawn, so 100,000 files scroll like 100.
-- **Live** — folders follow changes made by other programs (inotify).
-- **Files** — copy, cut, paste, duplicate, rename in place (`F2`), bulk rename with a live preview
-  (find/replace, numbering, case), new folder/file, drag and drop (inside the app, and files dropped in from
-  other apps). Every operation shows progress and can be cancelled.
-- **Nothing lost** — `Delete` moves to the Trash; undo and redo (`Ctrl+Z` / `Ctrl+Y`) for renames, moves,
-  copies, trashing and new items; name conflicts always ask (replace / keep both / skip, once or for all), and a
-  replaced file is only swapped out after its replacement was copied completely.
-- **Trash** — the freedesktop.org Trash shared with every other app: restore, delete for good, empty.
-- **Lock with a PIN** — `Ctrl+Shift+L` seals any file or folder under a 6–8 digit PIN into one encrypted file
-  that keeps its name (`report.pdf` becomes `report.pdf.ferrox-lock`, shown as `report.pdf` with a lock): from a
-  terminal (`ls`, `cat`, `strings`, `tar`) nothing inside it can be read. Settings → Locked items → *Hide names of
-  locked items* gives random names instead, so not even the name shows. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. **Open** it with the
-  PIN to use it for a while: it is decrypted into memory only, your changes are kept, and it **locks itself
-  again** once unused for 5 minutes (adjustable), when you press *Lock now*, and when Ferrox closes.
-  *Unlock permanently…* (`Ctrl+Shift+U`) turns it back into a normal item. See
-  [How locking works](#how-locking-works).
-- **Opening** — default app, *Open with…* (from the installed `.desktop` files and your `mimeapps.list`), and a
-  terminal in the current folder (`F4`; detects GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, WezTerm, foot…).
-- **Search** — live: what is shown narrows with every key (`*.rs` works), and once you pause typing all
-  subfolders are searched in the background, streaming results (`Enter` searches at once).
-- **Preview** — a preview pane (`Alt+P`) and Quick Look (`Space`, arrows move through the folder) for images
-  and text/code.
-- **Sidebar** — your XDG folders, bookmarks (`Ctrl+D`), and mounted drives with their free space.
-- **Properties** — size of folders counted in the background, owner, and editable permissions.
-- **Command palette** — `Ctrl+Shift+P` lists every command with its shortcut, and jumps to places.
-- **Clipboard interop** — copied files are also placed on the system clipboard as paths; paths copied in another
-  program (plain or `file://`) paste into Ferrox as files.
-- **Looks** — rustyfiles' look on Linux: a translucent window, files on a darker layer with a command bar,
-  tabs in the title bar, Lucide icons coloured by file type, Inal Sans. It follows your desktop's dark/light
-  style and accent colour (or your own choices in Settings). Prefer your window manager's title bar? One
-  switch in Settings.
+<a id="features"></a>
 
-## How locking works
+## ✨ Features
 
-- **What you see:** the item is replaced by `<its name>.ferrox-lock` (or a random `Locked-xxxxxx.ferrox-lock`
-  with *Hide names of locked items*), readable by you only. Inside is the item (its name, and for a folder every
-  name, permission and date in it) encrypted as one stream; unlocking restores the name from there.
-- **The key** comes from the PIN through **Argon2id** (512 MiB of memory, 2 passes, a random salt per
-  item): one guess costs about 0.8 s and half a gigabyte of RAM, which is what makes guessing on GPUs slow.
-- **The encryption** is **XChaCha20-Poly1305** in the STREAM construction over 64 KiB segments: any changed,
-  reordered, missing or cut-off part is detected, and a changed file is refused rather than half-restored.
-- **Nothing is lost on the way:** the original is deleted only after the locked file was written, flushed and
-  read back completely; unlocking unpacks into a private hidden folder and moves the item into place only
-  once everything checked out. A wrong PIN changes nothing. Ferrox also clears cached thumbnails of what it
-  locks.
-- **Opening for a while** checks the PIN and decrypts into a private folder in memory
-  (`$XDG_RUNTIME_DIR/ferrox-unlocked`, a tmpfs readable by you only): it never touches the disk, and the
-  locked file stays as it was until the item locks again. Then any changes are sealed back in (verified
-  before the locked file is replaced) and the memory copy is wiped. "Unused" means: not shown in a Ferrox
-  pane, not held open by another program, and not changed. Ferrox won't put what is inside into the Trash,
-  thumbnails or bookmarks, since those live on the disk. If Ferrox is killed while an item is open, the
-  memory copy stays until logout; opening the item again (with its PIN) picks it up, changes included.
-- **Lock to this computer only** adds 32 random bytes kept in `~/.local/share/ferrox/device.key` to the key.
-  Without that file a copy of the locked item can't be cracked at all, whatever the PIN; but the item then
-  unlocks only where that file is, so back it up.
+- 🗂️ **Tabs and dual pane.** Reopen closed tabs, drag files onto a tab to move them there, and pick up where you
+  left off: your tabs come back at the next start.
+- ⚡ **Never freezes.** Listing, thumbnails, searches, folder sizes and every copy run in the background. Only
+  the rows on screen are drawn, so 100,000 files scroll like 100.
+- 🖼️ **Previews of almost everything.** Photos, the first page of a PDF, a frame of a video, album covers,
+  fonts, SVG and HEIC, through the same thumbnailers your desktop uses. Text, code and Word or OpenDocument
+  files show as a page of their opening lines.
+- 🔄 **Live folders.** Changes made by other programs appear as they happen (inotify).
+- 📋 **Every file operation.** Copy, cut, paste, duplicate, rename in place (`F2`), bulk rename with a live
+  preview (find and replace, numbering, case), new folder or file, drag and drop to and from other apps. Every
+  operation shows progress and can be cancelled.
+- ↩️ **Nothing lost.** `Delete` moves to the Trash. Undo and redo (`Ctrl+Z` / `Ctrl+Y`) cover renames, moves,
+  copies, trashing and new items. Name conflicts always ask, and a replaced file is swapped out only after its
+  replacement was copied completely.
+- 🗑️ **The shared Trash.** The freedesktop.org Trash every other app uses: restore, delete for good, empty.
+- 🔒 **Lock with a PIN.** `Ctrl+Shift+L` seals any file or folder into one encrypted file (Argon2id and
+  XChaCha20-Poly1305) that nothing in a terminal can read. Open it with the PIN to work on it in memory; it
+  locks itself again after 5 minutes unused. [How locking works](docs/locking.md).
+- 🔎 **Live search.** What is shown narrows with every key (`*.rs` works). Pause typing and every subfolder is
+  searched in the background, with results streaming in.
+- 📱 **Phones, USB drives and cards.** They appear in the sidebar when plugged in, with their free space;
+  mount, browse and eject them from there.
+- 👁️ **Preview pane and Quick Look.** `Alt+P` shows the selected file beside the list; `Space` opens it
+  larger, and the arrow keys move through the folder.
+- 🚀 **Open with anything.** The default app, *Open with…* from your installed apps, or a terminal in the
+  current folder (`F4`; GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, WezTerm, foot and more).
+- ⌨️ **A key for everything.** `Ctrl+Shift+P` opens a palette of every command with its shortcut, and jumps to
+  places. The address bar (`Ctrl+L`) suggests folders as you type.
+- 📊 **Properties.** Folder sizes counted in the background, owner, and editable permissions.
+- 🔗 **Clipboard that works both ways.** Copied files also go on the system clipboard as paths, and paths copied
+  in another program paste into Ferrox as files.
+- 🌗 **Light and dark.** Follows your desktop's style and accent colour, or switch with the sun and moon at the
+  top right. A translucent window, Lucide icons coloured by file type, and your window manager's title bar if
+  you prefer it.
 
-**Know the limits.** A PIN has few values. Someone who copies a PIN-only locked file can try them all: a
-strong PC needs about a day for every 6-digit PIN and a few months for every 8-digit one. For what matters
-most, use 8 digits *and* lock to this computer. There is no recovery for a forgotten PIN. Deleting the
-original can't guarantee that its old blocks are gone from an SSD or a copy-on-write file system: full-disk
-encryption covers that. While an item is open, the programs you open its files with can see them, and
-some keep their own traces (a "recent files" list, autosave copies); after *Unlock permanently* the item
-is an ordinary file or folder again.
+<a id="benchmarks"></a>
 
-## Install
+## 📊 Benchmarks
+
+Ferrox against GNOME Files (Nautilus 50.2) opening the same folders, both in grid view with thumbnails on.
+Each figure is the average of two runs after a warm-up run, which is how they behave day to day.
+
+| Folder | Time to settle | CPU used | Own memory | Total memory (PSS) |
+|---|---:|---:|---:|---:|
+| Home folder | **0.9 s** vs 1.4 s | **0.25 s** vs 0.8 s | **21 MB** vs 45 MB | **67 MB** vs 95 MB |
+| `/usr/bin`, 2,781 files | **0.95 s** vs 2.7 s | **0.3 s** vs 2.2 s | **22 MB** vs 81 MB | **70 MB** vs 131 MB |
+| 20,000 files | **1.0 s** vs 2.6 s | **0.37 s** vs 2.4 s | **25 MB** vs 103 MB | **73 MB** vs 151 MB |
+| 189 photos | **0.95 s** vs 1.9 s | **0.3 s** vs 1.5 s | **29 MB** vs 55 MB | **77 MB** vs 111 MB |
+| 2,000 pictures | **1.0 s** vs 1.9 s | **0.4 s** vs 2.7 s | **29 MB** vs 80 MB | **78 MB** vs 137 MB |
+
+<sub>Ferrox first, GNOME Files second. <i>Own memory</i> is what the program allocated itself; <i>PSS</i> adds
+its fair share of shared libraries and the graphics driver. For Ferrox on 2,000 pictures, one run was disturbed
+by the mouse resting on the window and was left out.</sub>
+
+- 🧵 **9 threads** where GNOME Files uses 19 to 25 (44 while making thumbnails).
+- 🧊 **Idle means idle.** With nothing changing, Ferrox draws no frames and uses no CPU.
+- 🎞️ **Smooth while scrolling.** A frame takes about 1 ms to build and draw (3 ms at the 99th percentile)
+  while scrolling through 2,000 pictures. A 60 Hz screen allows 16 ms.
+- 🖼️ **The first time through a big photo folder,** before any thumbnail exists, Ferrox settled in about a
+  second. GNOME Files kept more than one core busy for the whole 9-second run and reached 350 MB.
+- 📏 **Bounded memory.** Thumbnails are capped at 96 MB however large the folder.
+
+Measured on an Intel Core i7-9750H (12 threads), NVMe SSD, NVIDIA RTX 2060 Mobile, Ubuntu 26.04 with GNOME on
+Wayland, Ferrox 0.1 release build. Your numbers will differ; the script is in the repository, so you can run
+the same comparison on your machine:
+
+```sh
+cargo build --release
+bench/measure.py 8 "ferrox /usr/bin"   -- target/release/ferrox /usr/bin
+bench/measure.py 8 "nautilus /usr/bin" -- nautilus /usr/bin
+```
+
+<a id="install"></a>
+
+## 📦 Install
 
 Download a package from [Releases](https://github.com/evildevill/ferrox/releases) (x86_64):
 
@@ -101,30 +124,29 @@ Download a package from [Releases](https://github.com/evildevill/ferrox/releases
 | Any | `.AppImage` | `chmod +x Ferrox-*.AppImage && ./Ferrox-*.AppImage` |
 | Any | `.tar.gz` | unpack, then `./install.sh` (to `~/.local`, no root) |
 
-Every push to `main` publishes a new release, built by [.github/workflows/release.yml](.github/workflows/release.yml):
-its version is one patch above the last (v0.1.4 → v0.1.5). For a minor or major release, raise the version in
-`Cargo.toml` (to 0.2.0, 1.0.0…) before pushing; numbering carries on from there.
-
-### From source
-
-You need Rust 1.95 or newer ([rustup.rs](https://rustup.rs)). No GTK, Qt or `-dev` packages are needed: the
-window talks to Wayland or X11 directly.
-
-```sh
-git clone https://github.com/evildevill/ferrox && cd ferrox
-./packaging/install.sh            # builds, installs to ~/.local (binary, menu entry, icon)
-./packaging/install.sh --uninstall
-```
-
-Make it the default file manager (folders opened from other apps, "Show in folder"):
+Make it the default file manager, for folders opened from other apps and "Show in folder":
 
 ```sh
 xdg-mime default io.github.ferrox.Ferrox.desktop inode/directory
 ```
 
-Or just run it: `cargo run --release -- ~/Downloads`.
+### From source
 
-## Keyboard
+You need Rust 1.95 or newer ([rustup.rs](https://rustup.rs)). No GTK, Qt or `-dev` packages: the window talks to
+Wayland or X11 directly.
+
+```sh
+git clone https://github.com/evildevill/ferrox && cd ferrox
+./packaging/install.sh              # builds, installs to ~/.local (binary, menu entry, icon)
+./packaging/install.sh --uninstall
+```
+
+Or just run it: `cargo run --release -- ~/Downloads`. Previews of PDFs and videos use your desktop's
+thumbnailers, or `pdftoppm` (poppler-utils) and `ffmpeg` when those are installed.
+
+<a id="keyboard"></a>
+
+## ⌨️ Keyboard
 
 | Keys | Action |
 |---|---|
@@ -144,6 +166,7 @@ Or just run it: `cargo run --release -- ~/Downloads`.
 | `Ctrl+Alt+D` | Duplicate |
 | `Delete` / `Shift+Delete` | Move to Trash / delete permanently |
 | `Ctrl+Shift+N` / `Ctrl+Alt+N` | New folder / new file |
+| `Ctrl+Shift+L` / `Ctrl+Shift+U` | Lock with a PIN / unlock permanently |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
 | `Alt+Enter` | Properties |
 | `F4` | Terminal here |
@@ -152,7 +175,7 @@ Or just run it: `cargo run --release -- ~/Downloads`.
 | `Ctrl+D` | Bookmark this folder |
 | `Ctrl+,` | Settings |
 
-## Configuration
+## ⚙️ Configuration
 
 Settings live in `~/.config/ferrox/settings.toml` (or `$FERROX_CONFIG_DIR`). They are written atomically; a file
 that can't be read is kept aside as `settings.toml.broken-<time>`, never overwritten.
@@ -162,17 +185,20 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 | `FERROX_CONFIG_DIR` | Keep settings in another folder (portable use, testing) |
 | `FERROX_SCREENSHOT=out.png` | Save a screenshot of the window once it has settled, then quit |
 | `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` | Run these actions before that screenshot |
+| `FERROX_SCREENSHOT_INPUT="key@ctrl+L; type@~/Music"` | Play input before that screenshot ([docs/testing.md](docs/testing.md)) |
 | `RUST_LOG=ferrox=debug` | More logging |
 
-## Project
+## 🧭 Project
 
 | | |
 |---|---|
-| [docs/requirements.md](docs/requirements.md) | What v0.1 must do |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to build, test and send a change |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability privately |
 | [docs/architecture.md](docs/architecture.md) | Crates, threading model, data on disk |
+| [docs/locking.md](docs/locking.md) | How PIN locking works, and its limits |
 | [docs/testing.md](docs/testing.md) | Test strategy and the manual checklist |
-| [docs/roadmap.md](docs/roadmap.md) | What comes next (archives, network places, name index…) |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How to work on Ferrox |
+| [docs/roadmap.md](docs/roadmap.md) | What comes next: archives, network places, a name index |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
 
 ```
 crates/ferrox-core   the model: entries, sorting, filters, rename rules, undo, settings (pure, unit-tested)
@@ -180,6 +206,19 @@ crates/ferrox-fs     the Linux layer: listing, inotify, Trash, transfers, apps/M
 crates/ferrox        the egui application
 ```
 
-MIT licensed. Bundled assets keep their own licences: the icons are [Lucide](https://lucide.dev) (ISC,
-`crates/ferrox/assets/icons/LICENSE`) and the font is Inal Sans, Cal Sans UI as prepared by rustyfiles
+Every push to `main` publishes a release built by [release.yml](.github/workflows/release.yml), one patch
+version above the last (v0.1.4 → v0.1.5). For a minor or major release, raise the version in `Cargo.toml`
+before pushing.
+
+## 💛 Support
+
+Ferrox is made by [evildevill](https://github.com/evildevill) ([hackerwasii.com](https://hackerwasii.com),
+[wasii.dev](https://wasii.dev)). If it saves you time, you can
+[support its development on Patreon](https://www.patreon.com/hackerwasii). Starring the repository and
+reporting bugs help too.
+
+## 📄 License
+
+MIT, see [LICENSE](LICENSE). Bundled assets keep their own licences: the icons are [Lucide](https://lucide.dev)
+(ISC, `crates/ferrox/assets/icons/LICENSE`) and the font is Inal Sans, Cal Sans UI as prepared by rustyfiles
 (SIL OFL 1.1, `crates/ferrox/assets/fonts/InalSans-OFL.txt`).

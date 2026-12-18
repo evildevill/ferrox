@@ -9,6 +9,7 @@ use super::theme::{self, Palette, ROW_H};
 use super::{DragPaths, ViewCtx, icons, menus};
 use crate::app::Cmd;
 use crate::pane::Pane;
+use crate::worker::Preview;
 
 pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
     let p = Palette::of(ui.ctx());
@@ -134,10 +135,8 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
 
     let n = pane.visible.len();
     let scroll_id = ("rows", pane.id);
-    let mut area = egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false]);
-    if let Some(offset) = scroll_target(ui, pane, scroll_id, ROW_H, 1) {
-        area = area.vertical_scroll_offset(offset);
-    }
+    let jump = scroll_target(ui, pane, scroll_id, ROW_H, 1);
+    let area = smooth_area(ui, scroll_id, jump);
     let out = area.show_rows(ui, ROW_H, n, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for row in range {
@@ -170,6 +169,7 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
         }
     });
     remember_view_height(ui, scroll_id, out.inner_rect.height());
+    remember_scroll(ui, scroll_id, &out);
 }
 
 fn header(ui: &mut egui::Ui, pane_id: u64, cols: &Columns, v: &mut ViewCtx, p: &Palette) {
@@ -251,10 +251,8 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
     let n = pane.visible.len();
     let rows = n.div_ceil(cols);
     let scroll_id = ("tiles", pane.id);
-    let mut area = egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false]);
-    if let Some(offset) = scroll_target(ui, pane, scroll_id, tile_h, cols) {
-        area = area.vertical_scroll_offset(offset);
-    }
+    let jump = scroll_target(ui, pane, scroll_id, tile_h, cols);
+    let area = smooth_area(ui, scroll_id, jump);
     let out = area.show_rows(ui, tile_h, rows, |ui, range| {
         for r in range {
             let (line, _) = ui.allocate_exact_size(vec2(width, tile_h), Sense::hover());
@@ -271,11 +269,17 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                 let icon_rect = Rect::from_min_size(pos2(rect.center().x - g / 2.0, rect.min.y + 10.0), vec2(g, g));
                 // On a phone or camera every byte comes over USB: big pictures keep their icon.
                 let near = entry.size <= 16 << 20 || !ferrox_fs::devices::is_gvfs_path(&entry.path);
-                let thumb = (entry.file_kind == FileKind::Image && FileKind::is_decodable_image(&entry.extension()) && near)
-                    .then(|| v.thumbs.get(&entry.path).cloned())
-                    .flatten();
+                // Locked items never show what is inside them.
+                let thumb =
+                    (!entry.is_dir() && entry.file_kind != FileKind::Locked && near).then(|| v.thumbs.get(&entry.path).cloned()).flatten();
                 match thumb {
-                    Some(t) => icons::paint_thumbnail(&painter, icon_rect, &t),
+                    Some(Preview::Image(t)) => {
+                        let shown = icons::paint_thumbnail(&painter, icon_rect, &t);
+                        if entry.file_kind == FileKind::Video {
+                            icons::paint_play_badge(&painter, shown);
+                        }
+                    }
+                    Some(Preview::Text(text)) => icons::paint_page(&painter, icon_rect, &text, &entry),
                     None => icons::paint_entry(&painter, icon_rect.shrink(g * 0.06), &entry, p.dark),
                 }
                 let name_rect = Rect::from_min_max(pos2(rect.min.x + 6.0, icon_rect.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
@@ -294,6 +298,7 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
         }
     });
     remember_view_height(ui, scroll_id, out.inner_rect.height());
+    remember_scroll(ui, scroll_id, &out);
 }
 
 // ── shared row behaviour ────────────────────────────────────────────────────────────────────
@@ -418,6 +423,121 @@ fn inline_rename(ui: &mut egui::Ui, pane: &mut Pane, entry: &Entry, rect: Rect, 
     true
 }
 
+// ── smooth scrolling ────────────────────────────────────────────────────────────────────────
+//
+// egui eases a wheel notch over a tenth of a second, measured by the time since the last frame;
+// Ferrox only draws when something changes, so after a pause most of a notch landed in one jump.
+// The views glide instead: the wheel (and the keyboard, through `scroll_target`) moves a target,
+// and the view eases toward it every frame, frame-rate independent, until it arrives.
+
+/// How quickly the view catches up: about 95% of the way in three of these.
+const GLIDE_TAU: f32 = 0.055;
+/// Points one wheel notch scrolls, when the wheel turns slowly.
+const WHEEL_LINE: f32 = 110.0;
+/// A wheel spun fast goes further per notch, up to this many times as far.
+const WHEEL_BOOST: f32 = 3.0;
+
+#[derive(Clone, Copy, Default)]
+struct Glide {
+    target: f32,
+    active: bool,
+    /// Where the view is and the largest offset, as the scroll area reported them last frame.
+    pos: f32,
+    end: f32,
+}
+
+fn glide_id(salt: (&str, u64)) -> egui::Id {
+    egui::Id::unique((salt, "glide"))
+}
+
+/// A vertical scroll area whose wheel scrolling (and `jump`, a target from the keyboard) glides.
+fn smooth_area(ui: &egui::Ui, salt: (&str, u64), jump: Option<f32>) -> egui::ScrollArea {
+    let area = egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
+    match glide(ui, salt, ui.available_rect_before_wrap(), jump) {
+        Some(offset) => area.vertical_scroll_offset(offset),
+        None => area,
+    }
+}
+
+/// The offset to show this frame while gliding.
+fn glide(ui: &egui::Ui, salt: (&str, u64), view: Rect, jump: Option<f32>) -> Option<f32> {
+    let ctx = ui.ctx();
+    let id = glide_id(salt);
+    let mut g: Glide = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let current = g.pos;
+    let wheel = if ui.rect_contains_pointer(view) { wheel_points(ui, view.height()) } else { 0.0 };
+
+    if let Some(t) = jump {
+        g.target = t;
+        g.active = true;
+    }
+    if wheel != 0.0 {
+        if !g.active {
+            g.target = current;
+        }
+        // Notches that arrive while the view is still catching up in the same direction add up
+        // faster: a quick spin crosses a long folder, a slow one moves a row at a time.
+        let ahead = g.target - current;
+        let boost = if g.active && ahead * wheel > 0.0 { (1.0 + ahead.abs() / (WHEEL_LINE * 4.0)).min(WHEEL_BOOST) } else { 1.0 };
+        g.target += wheel * boost;
+        g.active = true;
+    }
+    // Dragging the scroll bar (or anything) takes over from a glide.
+    if wheel == 0.0 && jump.is_none() && ui.input(|i| i.pointer.any_down()) {
+        g.active = false;
+    }
+    let mut out = None;
+    if g.active {
+        g.target = g.target.clamp(0.0, g.end.max(0.0));
+        // A frame after a pause reports a long gap: count it as one frame, so the glide starts gently.
+        let dt = ui.input(|i| i.unstable_dt).clamp(1.0 / 240.0, 1.0 / 50.0);
+        let mut next = current + (g.target - current) * (1.0 - (-dt / GLIDE_TAU).exp());
+        if (g.target - next).abs() < 0.5 {
+            next = g.target;
+            g.active = false;
+        } else {
+            ctx.request_repaint();
+        }
+        out = Some(next);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, g));
+    out
+}
+
+/// What the wheel turned this frame, in points the view should move down (negative: up).
+fn wheel_points(ui: &egui::Ui, page: f32) -> f32 {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                // Ctrl+wheel is zoom, not scrolling.
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command => {
+                    let d = if delta.y != 0.0 { delta.y } else { delta.x * f32::from(modifiers.shift) };
+                    -d * match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => WHEEL_LINE,
+                        egui::MouseWheelUnit::Page => page,
+                    }
+                }
+                _ => 0.0,
+            })
+            .sum()
+    })
+}
+
+fn remember_scroll<R>(ui: &egui::Ui, salt: (&str, u64), out: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let id = glide_id(salt);
+    ui.ctx().data_mut(|d| {
+        let mut g: Glide = d.get_temp(id).unwrap_or_default();
+        g.pos = out.state.clamped_offset().y;
+        g.end = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        d.insert_temp(id, g);
+    });
+}
+
 // ── scrolling the cursor into view ──────────────────────────────────────────────────────────
 
 fn remember_view_height(ui: &egui::Ui, salt: (&str, u64), h: f32) {
@@ -433,7 +553,10 @@ fn scroll_target(ui: &egui::Ui, pane: &mut Pane, salt: (&str, u64), row_h: f32, 
     let view_h = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique((salt, "h")))).unwrap_or(400.0);
     let spacing = ui.spacing().item_spacing.y;
     let top = row as f32 * (row_h + spacing);
-    let current = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(salt)).map_or(0.0, |s| s.clamped_offset().y);
+    // Where the view is, or is gliding to (the scroll area's own state isn't stored under an id
+    // we can name from here, so the glide keeps the offset the area last reported).
+    let g: Glide = ui.ctx().data(|d| d.get_temp(glide_id(salt))).unwrap_or_default();
+    let current = if g.active { g.target } else { g.pos };
     if top < current {
         Some(top)
     } else if top + row_h > current + view_h {
