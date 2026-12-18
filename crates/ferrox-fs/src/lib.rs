@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+pub mod desktop;
 pub mod jobs;
 pub mod launch;
 pub mod listing;

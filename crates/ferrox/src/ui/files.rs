@@ -1,68 +1,72 @@
 //! The folder view: details (a table) and grid (tiles with thumbnails). Both are virtualised:
 //! only the rows on screen are laid out, so 100,000 entries scroll as smoothly as 100.
 
-use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_core::{Entry, FileKind, Location, SortKey, ViewMode, format};
 use ferrox_fs::jobs::TransferMode;
 
+use super::theme::{self, Palette, ROW_H};
 use super::{DragPaths, ViewCtx, icons, menus};
 use crate::app::Cmd;
 use crate::pane::Pane;
 
-const ROW_H: f32 = 28.0;
-
 pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
-    let accent = super::theme::accent(v.settings);
-    let outer = ui.available_rect_before_wrap();
+    let p = Palette::of(ui.ctx());
     if v.dual {
-        pane_header(ui, pane, v, accent);
+        pane_header(ui, pane, v, &p);
     }
     let rect = ui.available_rect_before_wrap();
     // The background first: rows drawn later sit on top of it and win the pointer.
     let bg = ui.interact(rect, egui::Id::unique(("pane-bg", pane.id)), Sense::click());
-    background(ui, &bg, pane, v, accent);
+    background(ui, &bg, pane, v, &p);
 
     if let Some(err) = &pane.error {
-        centered(ui, rect, &format!("Can't open this folder\n{err}"));
+        empty(ui, rect, &p, icons::Glyph::Info, "Can't open this folder", err);
     } else if pane.visible.is_empty() && !pane.loading {
-        let msg = if pane.search.as_ref().is_some_and(|s| !s.running) {
-            "Nothing found"
+        let (glyph, msg, detail) = if pane.search.as_ref().is_some_and(|s| !s.running) {
+            (icons::Glyph::Search, "Nothing found", "No file or folder below this one has that name.")
         } else if pane.search.is_some() {
-            ""
+            (icons::Glyph::Search, "", "")
         } else if !pane.filter_text.is_empty() {
-            "No names match the filter"
+            (icons::Glyph::Search, "No names match", "Press Enter to search the subfolders too.")
         } else if pane.is_trash() {
-            "The Trash is empty"
+            (icons::Glyph::Trash, "The Trash is empty", "Deleted files wait here until you empty it.")
         } else {
-            "This folder is empty"
+            (icons::Glyph::Folder, "This folder is empty", "Drop files here, or create one with New.")
         };
-        centered(ui, rect, msg);
+        if !msg.is_empty() {
+            empty(ui, rect, &p, glyph, msg, detail);
+        }
     } else {
         match v.settings.view {
-            ViewMode::Details => details(ui, pane, v, accent),
-            ViewMode::Grid => grid(ui, pane, v, accent),
+            ViewMode::Details => details(ui, pane, v, &p),
+            ViewMode::Grid => grid(ui, pane, v, &p),
         }
-    }
-    if v.dual && v.active {
-        ui.painter().rect_stroke(outer, 0.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), StrokeKind::Inside);
     }
 }
 
-fn pane_header(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx, accent: Color32) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+fn pane_header(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx, p: &Palette) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     let text = pane.dir().map(|d| d.display().to_string()).unwrap_or_else(|| pane.title());
-    let color = if v.active { accent } else { ui.visuals().weak_text_color() };
-    cell(ui, &ui.painter_at(rect), rect.shrink2(vec2(8.0, 0.0)), &text, color);
+    let dot = pos2(rect.min.x + 12.0, rect.center().y);
+    ui.painter().circle_filled(dot, 3.5, if v.active { p.accent } else { p.divider });
+    let color = if v.active { p.text } else { p.text3 };
+    cell(ui, &ui.painter_at(rect), Rect::from_min_max(pos2(rect.min.x + 24.0, rect.min.y), rect.max - vec2(8.0, 0.0)), &text, color, 12.5);
+    ui.painter().hline(rect.x_range(), rect.max.y, Stroke::new(1.0, p.divider));
     if resp.clicked() {
         v.queue.push(Cmd::FocusPane(v.index));
     }
 }
 
-fn centered(ui: &egui::Ui, rect: Rect, text: &str) {
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(15.0), ui.visuals().weak_text_color());
+/// An empty view: a large quiet glyph, a title and a hint.
+fn empty(ui: &egui::Ui, rect: Rect, p: &Palette, glyph: icons::Glyph, title: &str, detail: &str) {
+    let c = rect.center() - vec2(0.0, 30.0);
+    icons::paint_glyph(ui.painter(), Rect::from_center_size(c, vec2(48.0, 48.0)), glyph, p.text3);
+    ui.painter().text(c + vec2(0.0, 44.0), Align2::CENTER_CENTER, title, theme::strong(15.0), p.text2);
+    ui.painter().text(c + vec2(0.0, 68.0), Align2::CENTER_CENTER, detail, theme::body(12.5), p.text3);
 }
 
-fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut ViewCtx, accent: Color32) {
+fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
     if bg.clicked() || bg.secondary_clicked() {
         v.queue.push(Cmd::FocusPane(v.index));
         if bg.clicked() && !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
@@ -74,7 +78,7 @@ fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut V
         if let Some(drop) = bg.dnd_release_payload::<DragPaths>() {
             v.queue.push(transfer(ui, &drop.0, dir));
         } else if bg.dnd_hover_payload::<DragPaths>().is_some() {
-            ui.painter().rect_stroke(bg.rect.shrink(2.0), 6.0, Stroke::new(1.5, accent.gamma_multiply(0.5)), StrokeKind::Inside);
+            ui.painter().rect_stroke(bg.rect.shrink(2.0), 6.0, Stroke::new(1.5, p.accent.gamma_multiply(0.6)), StrokeKind::Inside);
         }
     }
 }
@@ -86,35 +90,47 @@ fn transfer(ui: &egui::Ui, sources: &[std::path::PathBuf], dest: &std::path::Pat
 
 // ── details ─────────────────────────────────────────────────────────────────────────────────
 
-struct Columns {
-    name: f32,
-    rest: Vec<(&'static str, Option<SortKey>, f32)>,
+struct Column {
+    title: &'static str,
+    key: Option<SortKey>,
+    width: f32,
+    right: bool,
 }
 
+struct Columns {
+    name: f32,
+    rest: Vec<Column>,
+}
+
+const PAD: f32 = 12.0;
+
 fn columns(width: f32, trash: bool) -> Columns {
-    let rest: Vec<(&'static str, Option<SortKey>, f32)> = if trash {
-        vec![("Original location", None, 240.0), ("Deleted", Some(SortKey::Modified), 150.0), ("Size", Some(SortKey::Size), 90.0)]
+    let col = |title, key, width, right| Column { title, key, width, right };
+    let mut rest = if trash {
+        vec![
+            col("Original location", None, 240.0, false),
+            col("Date deleted", Some(SortKey::Modified), 150.0, false),
+            col("Size", Some(SortKey::Size), 96.0, true),
+        ]
     } else {
         vec![
-            ("Size", Some(SortKey::Size), 90.0),
-            ("Modified", Some(SortKey::Modified), 150.0),
-            ("Kind", Some(SortKey::Kind), 120.0),
-            ("Permissions", None, 100.0),
+            col("Date modified", Some(SortKey::Modified), 160.0, false),
+            col("Type", Some(SortKey::Kind), 130.0, false),
+            col("Size", Some(SortKey::Size), 96.0, true),
         ]
     };
-    // Drop the least important columns first when the pane is narrow.
-    let mut rest = rest;
-    while rest.len() > 1 && width - rest.iter().map(|c| c.2).sum::<f32>() < 220.0 {
-        rest.pop();
+    // Narrow panes drop the least important columns first (type, then location).
+    while rest.len() > 1 && width - rest.iter().map(|c| c.width).sum::<f32>() < 240.0 {
+        rest.remove(if rest.len() == 3 { 1 } else { 0 });
     }
-    let name = (width - rest.iter().map(|c| c.2).sum::<f32>()).max(120.0);
+    let name = (width - rest.iter().map(|c| c.width).sum::<f32>()).max(140.0);
     Columns { name, rest }
 }
 
-fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32) {
+fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
     let width = ui.available_width();
     let cols = columns(width, pane.is_trash());
-    header(ui, &cols, v);
+    header(ui, pane.id, &cols, v, p);
 
     let n = pane.visible.len();
     let scroll_id = ("rows", pane.id);
@@ -123,27 +139,30 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32)
         area = area.vertical_scroll_offset(offset);
     }
     let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         for row in range {
             let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click_and_drag());
             let entry = pane.entry(row).clone();
-            row_background(ui, rect, &resp, pane, &entry, row, v, accent);
+            item_background(ui, rect.shrink2(vec2(0.0, 1.0)), &resp, pane, &entry, v, p);
             let dim = is_cut(v, &entry);
-            let text_color = if dim { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
             let painter = ui.painter_at(rect);
 
-            let icon = Rect::from_min_size(rect.min + vec2(8.0, 4.0), vec2(20.0, 20.0));
-            icons::paint_entry(&painter, icon, &entry, ui.visuals().dark_mode);
-            let name_rect = Rect::from_min_max(pos2(rect.min.x + 36.0, rect.min.y), pos2(rect.min.x + cols.name - 8.0, rect.max.y));
-            if !inline_rename(ui, pane, &entry, name_rect, v) {
-                cell(ui, &painter, name_rect, &entry.name, text_color);
+            let icon = Rect::from_center_size(pos2(rect.min.x + PAD + 10.0, rect.center().y), vec2(20.0, 20.0));
+            icons::paint_entry(&painter, icon, &entry, p.dark);
+            let name_rect = Rect::from_min_max(pos2(icon.max.x + 10.0, rect.min.y), pos2(rect.min.x + cols.name - PAD, rect.max.y));
+            if !inline_rename(ui, pane, &entry, name_rect.expand2(vec2(4.0, -3.0)), v) {
+                cell(ui, &painter, name_rect, &entry.name, if dim { p.text3 } else { p.text }, theme::BODY);
             }
             let mut x = rect.min.x + cols.name;
-            let weak = ui.visuals().weak_text_color();
-            for (title, _, w) in &cols.rest {
-                let r = Rect::from_min_size(pos2(x, rect.min.y), vec2(*w - 8.0, ROW_H));
-                let text = column_text(pane, &entry, title);
-                cell(ui, &painter, r, &text, weak);
-                x += w;
+            for c in &cols.rest {
+                let r = Rect::from_min_size(pos2(x, rect.min.y), vec2(c.width - PAD, ROW_H));
+                let text = column_text(pane, &entry, c.title);
+                if c.right {
+                    cell_right(ui, &painter, r, &text, p.text2);
+                } else {
+                    cell(ui, &painter, r, &text, p.text2, 13.0);
+                }
+                x += c.width;
             }
             item_interaction(ui, &resp, pane, &entry, row, v);
         }
@@ -151,32 +170,33 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32)
     remember_view_height(ui, scroll_id, out.inner_rect.height());
 }
 
-fn header(ui: &mut egui::Ui, cols: &Columns, v: &mut ViewCtx) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+fn header(ui: &mut egui::Ui, pane_id: u64, cols: &Columns, v: &mut ViewCtx, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let sort = v.settings.sort;
     let mut x = rect.min.x;
-    let mut all = vec![("Name", Some(SortKey::Name), cols.name)];
-    all.extend(cols.rest.iter().cloned());
-    for (i, (title, key, w)) in all.into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.min.y), vec2(w, rect.height()));
-        let resp = ui.interact(r, ui.scope_id().with(("col", i)), if key.is_some() { Sense::click() } else { Sense::hover() });
-        if resp.hovered() && key.is_some() {
-            ui.painter().rect_filled(r.shrink(1.0), 4.0, ui.visuals().faint_bg_color);
+    let name = Column { title: "Name", key: Some(SortKey::Name), width: cols.name, right: false };
+    for (i, c) in std::iter::once(&name).chain(cols.rest.iter()).enumerate() {
+        let r = Rect::from_min_size(pos2(x, rect.min.y + 2.0), vec2(c.width, rect.height() - 6.0));
+        let resp = ui.interact(r, egui::Id::unique(("col", pane_id, i)), if c.key.is_some() { Sense::click() } else { Sense::hover() });
+        if resp.hovered() && c.key.is_some() {
+            ui.painter().rect_filled(r.shrink2(vec2(2.0, 0.0)), 4.0, p.hover);
         }
-        let pad = if i == 0 { 36.0 } else { 0.0 };
-        let weak = ui.visuals().weak_text_color();
-        let text =
-            ui.painter().text(pos2(r.min.x + pad, r.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(12.5), weak);
-        if key == Some(sort.key) {
+        let pad = if i == 0 { PAD + 30.0 } else { 0.0 };
+        let font = theme::body(12.5);
+        let sorted = c.key == Some(sort.key);
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(c.title.to_string(), font, p.text2));
+        let w = galley.size().x + if sorted { 16.0 } else { 0.0 };
+        let left = if c.right { r.max.x - PAD - w } else { r.min.x + pad };
+        ui.painter().galley(pos2(left, r.center().y - galley.size().y / 2.0), galley, p.text2);
+        if sorted {
             let glyph = if sort.descending { icons::Glyph::SortDown } else { icons::Glyph::SortUp };
-            icons::paint_glyph(ui.painter(), Rect::from_center_size(pos2(text.max.x + 9.0, r.center().y), vec2(12.0, 12.0)), glyph, weak);
+            icons::paint_glyph(ui.painter(), Rect::from_center_size(pos2(left + w - 6.0, r.center().y), vec2(10.0, 10.0)), glyph, p.text2);
         }
-        if let (true, Some(k)) = (resp.clicked(), key) {
+        if let (true, Some(k)) = (resp.clicked(), c.key) {
             v.queue.push(Cmd::SortBy(k));
         }
-        x += w;
+        x += c.width;
     }
-    ui.painter().hline(rect.x_range(), rect.max.y, ui.visuals().widgets.noninteractive.bg_stroke);
 }
 
 fn column_text(pane: &Pane, e: &Entry, title: &str) -> String {
@@ -188,37 +208,40 @@ fn column_text(pane: &Pane, e: &Entry, title: &str) -> String {
                 format::size(e.size)
             }
         }
-        "Modified" | "Deleted" => format::date(e.modified_ms),
-        "Kind" => e.file_kind.label().to_string(),
-        "Permissions" => format::permissions(
-            e.mode,
-            if e.is_symlink() {
-                'l'
-            } else if e.is_dir() {
-                'd'
+        "Date modified" | "Date deleted" => format::date(e.modified_ms),
+        "Type" => {
+            if e.is_dir() {
+                "Folder".to_string()
             } else {
-                '-'
-            },
-        ),
+                match e.extension() {
+                    x if x.is_empty() || e.file_kind != ferrox_core::FileKind::Other => e.file_kind.label().to_string(),
+                    x => format!("{} file", x.to_uppercase()),
+                }
+            }
+        }
         "Original location" => pane.origins.get(&e.path).and_then(|o| o.parent()).map(|p| p.display().to_string()).unwrap_or_default(),
         _ => String::new(),
     }
 }
 
 /// Text clipped to its cell with an ellipsis.
-fn cell(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32) {
-    let font = egui::FontId::proportional(14.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+fn cell(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32, size: f32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::body(size), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0));
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     painter.galley(pos2(rect.min.x, rect.center().y - galley.size().y / 2.0), galley, color);
 }
 
+fn cell_right(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32) {
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), theme::body(13.0), color));
+    painter.galley(pos2(rect.max.x - galley.size().x, rect.center().y - galley.size().y / 2.0), galley, color);
+}
+
 // ── grid ────────────────────────────────────────────────────────────────────────────────────
 
-fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32) {
+fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
     let g = v.settings.grid_size;
-    let (tile_w, tile_h) = (g + 16.0, g + 46.0);
+    let (tile_w, tile_h) = (g + 40.0, g + 58.0);
     let width = ui.available_width();
     ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique(("grid-width", pane.id)), width));
     let cols = ((width / tile_w).floor() as usize).max(1);
@@ -238,24 +261,23 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32) {
                 if row >= n {
                     break;
                 }
-                let rect = Rect::from_min_size(pos2(line.min.x + pad + c as f32 * tile_w, line.min.y), vec2(tile_w, tile_h)).shrink(3.0);
+                let rect = Rect::from_min_size(pos2(line.min.x + pad + c as f32 * tile_w, line.min.y), vec2(tile_w, tile_h)).shrink(4.0);
                 let resp = ui.interact(rect, egui::Id::unique(("tile", pane.id, row)), Sense::click_and_drag());
                 let entry = pane.entry(row).clone();
-                row_background(ui, rect, &resp, pane, &entry, row, v, accent);
+                item_background(ui, rect, &resp, pane, &entry, v, p);
                 let painter = ui.painter_at(rect);
-                let icon_rect = Rect::from_min_size(pos2(rect.center().x - g / 2.0, rect.min.y + 6.0), vec2(g, g));
+                let icon_rect = Rect::from_min_size(pos2(rect.center().x - g / 2.0, rect.min.y + 10.0), vec2(g, g));
                 let thumb = (entry.file_kind == FileKind::Image && FileKind::is_decodable_image(&entry.extension()))
                     .then(|| v.thumbs.get(&entry.path).cloned())
                     .flatten();
                 match thumb {
                     Some(t) => icons::paint_thumbnail(&painter, icon_rect, &t),
-                    None => icons::paint_entry(&painter, icon_rect.shrink(g * 0.08), &entry, ui.visuals().dark_mode),
+                    None => icons::paint_entry(&painter, icon_rect.shrink(g * 0.06), &entry, p.dark),
                 }
-                let name_rect = Rect::from_min_max(pos2(rect.min.x + 4.0, icon_rect.max.y + 4.0), pos2(rect.max.x - 4.0, rect.max.y - 2.0));
+                let name_rect = Rect::from_min_max(pos2(rect.min.x + 6.0, icon_rect.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
                 if !inline_rename(ui, pane, &entry, name_rect.with_max_y(name_rect.min.y + 24.0), v) {
-                    let color = if is_cut(v, &entry) { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
-                    let mut job =
-                        egui::text::LayoutJob::simple(entry.name.clone(), egui::FontId::proportional(13.0), color, name_rect.width());
+                    let color = if is_cut(v, &entry) { p.text3 } else { p.text };
+                    let mut job = egui::text::LayoutJob::simple(entry.name.clone(), theme::body(12.5), color, name_rect.width());
                     job.halign = egui::Align::Center;
                     job.wrap.max_rows = 2;
                     job.wrap.break_anywhere = true;
@@ -271,25 +293,24 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, accent: Color32) {
 
 // ── shared row behaviour ────────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
-fn row_background(ui: &egui::Ui, rect: Rect, resp: &egui::Response, pane: &Pane, entry: &Entry, row: usize, v: &ViewCtx, accent: Color32) {
+/// Hover, selection (fill and accent pill), keyboard cursor and drop target, for rows and tiles.
+fn item_background(ui: &egui::Ui, rect: Rect, resp: &egui::Response, pane: &Pane, entry: &Entry, v: &ViewCtx, p: &Palette) {
     let selected = pane.selected.contains(&entry.path);
-    let visuals = ui.visuals();
-    let drop_here = entry.is_dir() && resp.dnd_hover_payload::<DragPaths>().is_some_and(|p| !p.0.contains(&entry.path));
-    let fill = if selected {
-        if v.active { visuals.selection.bg_fill } else { visuals.selection.bg_fill.gamma_multiply(0.5) }
+    let drop_here = entry.is_dir() && resp.dnd_hover_payload::<DragPaths>().is_some_and(|d| !d.0.contains(&entry.path));
+    let tile = v.settings.view == ViewMode::Grid;
+    if selected {
+        if tile {
+            ui.painter().rect(rect, theme::RADIUS_SM, p.selection, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        } else {
+            theme::paint_selection(ui.painter(), rect, p, v.active);
+        }
     } else if resp.hovered() || drop_here {
-        visuals.faint_bg_color
-    } else if v.settings.view == ViewMode::Details && row % 2 == 1 {
-        visuals.faint_bg_color.gamma_multiply(0.35)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_filled(rect, if tile { theme::RADIUS_SM } else { 4 }, p.hover);
+    }
     if drop_here {
-        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.5, accent), StrokeKind::Inside);
-    } else if pane.cursor.as_ref() == Some(&entry.path) && v.active && !selected {
-        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    } else if pane.cursor.as_ref() == Some(&entry.path) && v.active && !selected && pane.selected.is_empty() {
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, p.text3), StrokeKind::Inside);
     }
 }
 

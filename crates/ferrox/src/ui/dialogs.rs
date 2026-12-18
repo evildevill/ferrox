@@ -199,7 +199,10 @@ fn describe(paths: &[PathBuf]) -> String {
 }
 
 fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
-    let resp = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+    let p = super::theme::Palette::of(ctx);
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(22).corner_radius(super::theme::RADIUS + 4);
+    let backdrop = egui::Color32::from_black_alpha(if p.dark { 120 } else { 60 });
+    let resp = egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(backdrop).show(ctx, |ui| {
         ui.set_width(width);
         add(ui)
     });
@@ -210,10 +213,17 @@ fn buttons(ui: &mut egui::Ui, ok: &str, ok_enabled: bool) -> (bool, bool) {
     let mut out = (false, false);
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        out.0 = ui.add_enabled(ok_enabled, egui::Button::new(RichText::new(ok).strong())).clicked();
+        out.0 = ui.add_enabled(ok_enabled, primary(ui, ok)).clicked();
         out.1 = ui.button("Cancel").clicked();
     });
     out
+}
+
+/// The dialog's main button, filled with the accent (Fluent's "accent button").
+fn primary(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
+    let p = super::theme::Palette::of(ui.ctx());
+    let ink = if p.dark { egui::Color32::from_black_alpha(230) } else { egui::Color32::WHITE };
+    egui::Button::new(RichText::new(text.to_string()).color(ink)).fill(p.accent).stroke(egui::Stroke::NONE).min_size(egui::vec2(88.0, 30.0))
 }
 
 fn new_item(app: &mut FerroxApp, ctx: &egui::Context, dir: &std::path::Path, is_dir: bool, name: &mut String) -> bool {
@@ -655,15 +665,20 @@ fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
             });
             ui.end_row();
             ui.label("Accent colour");
-            ui.horizontal(|ui| {
-                ui.color_edit_button_srgb(&mut s.accent);
-                for preset in [[0xF0, 0x6A, 0x2A], [0x3D, 0x84, 0xE6], [0x2E, 0xA0, 0x57], [0xA0, 0x6C, 0xE4], [0xE0, 0x5A, 0x8C]] {
-                    let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                    ui.painter().circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(preset[0], preset[1], preset[2]));
-                    if r.clicked() {
-                        s.accent = preset;
-                    }
-                }
+            ui.vertical(|ui| {
+                ui.checkbox(&mut s.system_accent, "Follow the desktop's accent");
+                ui.add_enabled_ui(!s.system_accent, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.color_edit_button_srgb(&mut s.accent);
+                        for preset in [[0xF0, 0x6A, 0x2A], [0x3D, 0x84, 0xE6], [0x2E, 0xA0, 0x57], [0xA0, 0x6C, 0xE4], [0xE0, 0x5A, 0x8C]] {
+                            let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                            ui.painter().circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(preset[0], preset[1], preset[2]));
+                            if r.clicked() {
+                                s.accent = preset;
+                            }
+                        }
+                    })
+                });
             });
             ui.end_row();
             ui.label("Interface size");
@@ -682,6 +697,7 @@ fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
                 ui.checkbox(&mut s.single_click_open, "Open items with a single click");
                 ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Trash");
                 ui.checkbox(&mut s.restore_session, "Reopen my tabs at start");
+                ui.checkbox(&mut s.system_titlebar, "Use the system title bar (after a restart)");
             });
             ui.end_row();
             ui.label("Terminal");

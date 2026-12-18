@@ -19,8 +19,10 @@ Tests use their own temporary folders and never touch the user's Trash, settings
 ## Visual checks
 
 `FERROX_SCREENSHOT=out.png` saves the window after it has settled and quits, so a layout can be checked
-without clicking. Combine with `FERROX_CONFIG_DIR` and a hand-written `settings.toml` to show a given state
-(grid view, dual pane, light theme, preview pane).
+without clicking. `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs actions first (names as in
+`actions.rs`), to show a selection, a dialog or dual pane. Combine with `FERROX_CONFIG_DIR` and a
+hand-written `settings.toml` for a given state (grid view, light theme, preview pane). The README's
+screenshots are made this way, in a throwaway `HOME` so no real paths show.
 
 Measured on the development machine (release build, 12 threads, NVMe): a folder of 100,000 files is listed,
 sorted and drawn, from a cold start of the process to the saved screenshot, in **0.64 s**.
@@ -46,3 +48,5 @@ Run with `FERROX_CONFIG_DIR=$(mktemp -d)` so your own settings stay untouched.
 - [ ] Properties: folder size counts up; toggling a permission changes the file (check with `ls -l`).
 - [ ] Settings: theme, accent, interface size apply immediately and survive a restart; tabs reopen.
 - [ ] Wayland and X11 sessions (`WAYLAND_DISPLAY= ferrox` forces X11/XWayland).
+- [ ] Own title bar: drag the window by the empty title bar, double-click maximises, resize from every edge and corner, the three buttons work; with "Use the system title bar" and a restart, the window manager's bar is used instead.
+- [ ] Change GNOME's accent colour and dark/light style, restart Ferrox: it follows; with "Follow the desktop's accent" off, the chosen colour is used.

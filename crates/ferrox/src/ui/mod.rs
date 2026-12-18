@@ -1,5 +1,17 @@
 //! The window's layout. Each part is a module that draws from the app's state and queues `Cmd`s.
+//!
+//! ```text
+//! ┌ title bar: sidebar toggle · tabs · + ··························· – □ × ┐
+//! │ address row: ← → ↑ ⟳  [ ⌂ › Home › Projects            ]  [ 🔍 Search ] │
+//! │ sidebar      ╭ card ─────────────────────────────────────────────────╮ │
+//! │  Home        │ command bar: New ▾ ✂ ⧉ 📋 ✎ 🗑 ⓘ …        Sort ▾ View ▾ ▯ │ │
+//! │  Places      │ the folder (details or grid), one or two panes │ preview│ │
+//! │  Drives      │ status: 12 items · 1 selected                          │ │
+//! │  ⚙ Settings  ╰───────────────────────────────────────────────────────╯ │
+//! └──────────────────────────────────────────────────────────────────────────┘
+//! ```
 
+mod commandbar;
 pub mod dialogs;
 pub mod files;
 pub mod icons;
@@ -10,40 +22,79 @@ mod status;
 mod tabs;
 pub mod theme;
 mod toolbar;
+mod window;
 
-use eframe::egui;
+use eframe::egui::{self, Frame, Margin};
 
 use crate::app::{Cmd, FerroxApp};
 use crate::worker::Thumbnails;
+use theme::Palette;
 
 /// Drag-and-drop payload inside the app: the paths being dragged.
 #[derive(Clone)]
 pub struct DragPaths(pub Vec<std::path::PathBuf>);
 
 pub fn draw(app: &mut FerroxApp, ui: &mut egui::Ui) {
-    let bar = egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin::symmetric(8, 4));
-    egui::Panel::top("tabs").frame(bar).show_separator_line(false).show(ui, |ui| tabs::show(app, ui));
-    egui::Panel::top("toolbar").frame(bar).show(ui, |ui| toolbar::show(app, ui));
-    egui::Panel::bottom("status").frame(bar).show(ui, |ui| status::show(app, ui));
+    let p = Palette::of(ui.ctx());
+    let own_frame = app.own_frame;
+    window::background(ui, &p, own_frame);
+
+    egui::Panel::top("titlebar")
+        .frame(Frame::new().inner_margin(Margin { left: 6, right: 0, top: 0, bottom: 0 }))
+        .exact_size(theme::TITLEBAR_H)
+        .show_separator_line(false)
+        .show(ui, |ui| tabs::show(app, ui, own_frame));
+    egui::Panel::top("address")
+        .frame(Frame::new().inner_margin(Margin { left: 8, right: 8, top: 2, bottom: 8 }))
+        .show_separator_line(false)
+        .show(ui, |ui| toolbar::show(app, ui));
     if app.settings.show_sidebar {
         egui::Panel::left("sidebar")
             .resizable(true)
-            .default_size(210.0)
-            .size_range(150.0..=400.0)
-            .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin::symmetric(6, 8)))
+            .default_size(224.0)
+            .size_range(170.0..=380.0)
+            .frame(Frame::new().inner_margin(Margin { left: 6, right: 6, top: 0, bottom: 8 }))
+            .show_separator_line(false)
             .show(ui, |ui| sidebar::show(app, ui));
     }
+    let left = if app.settings.show_sidebar { 0 } else { 8 };
+    egui::CentralPanel::default()
+        .frame(Frame::new().inner_margin(Margin { left, right: 8, top: 0, bottom: 8 }))
+        .show(ui, |ui| card(app, ui, &p));
+
+    dialogs::show(app, ui.ctx());
+    toasts(app, ui.ctx(), &p);
+    if own_frame {
+        window::resize_edges(ui.ctx());
+    }
+}
+
+/// The rounded surface the files sit on, with its command bar, status bar and preview pane.
+fn card(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette) {
+    let rect = ui.max_rect();
+    ui.painter().rect(rect, theme::RADIUS, p.card, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.divider);
+
+    egui::Panel::top("commandbar")
+        .frame(Frame::new().inner_margin(Margin::symmetric(8, 6)))
+        .show_separator_line(true)
+        .show(ui, |ui| commandbar::show(app, ui));
+    egui::Panel::bottom("status")
+        .frame(Frame::new().inner_margin(Margin::symmetric(12, 0)))
+        .exact_size(30.0)
+        .show_separator_line(false)
+        .show(ui, |ui| status::show(app, ui));
     if app.settings.show_preview {
         egui::Panel::right("preview")
             .resizable(true)
             .default_size(300.0)
-            .size_range(200.0..=700.0)
-            .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin::same(10)))
+            .size_range(220.0..=640.0)
+            .frame(Frame::new().inner_margin(Margin::same(12)))
             .show(ui, |ui| preview::show_pane(app, ui));
     }
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(ui.visuals().panel_fill)).show(ui, |ui| panes(app, ui));
-    dialogs::show(app, ui.ctx());
-    toasts(app, ui.ctx());
+    egui::CentralPanel::default()
+        .frame(Frame::new().inner_margin(Margin { left: 4, right: 4, top: 0, bottom: 0 }))
+        .show(ui, |ui| panes(app, ui));
 }
 
 /// What a folder view needs from the app besides its own pane.
@@ -70,28 +121,34 @@ fn panes(app: &mut FerroxApp, ui: &mut egui::Ui) {
         files::show(ui, &mut tab.panes[0], &mut v);
         return;
     }
+    let divider = Palette::of(ui.ctx()).divider;
     ui.columns(n, |cols| {
         for (i, (col, pane)) in cols.iter_mut().zip(tab.panes.iter_mut()).enumerate() {
+            if i > 0 {
+                let r = col.max_rect();
+                col.painter().vline(r.min.x - 4.0, r.y_range(), egui::Stroke::new(1.0, divider));
+            }
             let mut v = ViewCtx { settings, thumbs, cut, queue: &mut *queue, active: i == active, index: i, has_clipboard, dual: true };
             files::show(col, pane, &mut v);
         }
     });
 }
 
-fn toasts(app: &mut FerroxApp, ctx: &egui::Context) {
+fn toasts(app: &mut FerroxApp, ctx: &egui::Context, p: &Palette) {
     if app.toasts.is_empty() {
         return;
     }
     egui::Area::new(egui::Id::unique("toasts"))
-        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -48.0))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -52.0))
         .order(egui::Order::Foreground)
         .interactable(false)
         .show(ctx, |ui| {
             for (text, _) in app.toasts.iter().rev().take(3) {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                Frame::popup(ui.style()).corner_radius(theme::RADIUS).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_max_width(520.0);
-                    ui.label(text);
+                    ui.label(egui::RichText::new(text).color(p.text));
                 });
+                ui.add_space(6.0);
             }
         });
 }

@@ -32,8 +32,12 @@ pub struct SessionTab {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
-    /// Accent colour, RGB.
+    /// Accent colour, RGB; used when `system_accent` is off or the desktop has none.
     pub accent: [u8; 3],
+    /// Follow the desktop's accent colour.
+    pub system_accent: bool,
+    /// Let the window manager draw the title bar instead of Ferrox's own (tabs then sit below it).
+    pub system_titlebar: bool,
     pub ui_scale: f32,
     pub show_hidden: bool,
     pub sort: SortSpec,
@@ -56,6 +60,8 @@ impl Default for Settings {
         Settings {
             theme: Theme::System,
             accent: [0xF0, 0x6A, 0x2A], // a rusty orange
+            system_accent: true,
+            system_titlebar: false,
             ui_scale: 1.0,
             show_hidden: false,
             sort: SortSpec::default(),

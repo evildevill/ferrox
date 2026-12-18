@@ -40,6 +40,7 @@ nothing in `fs` knows about the window.
 | `launch` | open with default app, launch an app, open a terminal; always detached, never through a shell |
 | `search` | recursive name search, streaming and cancellable |
 | `thumbs` | thumbnails, sharing the freedesktop cache (`~/.cache/thumbnails`) with other file managers |
+| `desktop` | the desktop's dark/light preference and accent colour (GNOME settings), read in the background |
 | `props` | recursive folder size, owner names, permission changes |
 
 ### ferrox (the app)
@@ -50,7 +51,20 @@ nothing in `fs` knows about the window.
 | `tab` | one or two panes |
 | `actions` | the `Action` enum: label, shortcut, and `run` — shared by keys, menus and the palette |
 | `worker` | background pools: listing, thumbnails, one-shot tasks; results come back over channels |
-| `ui/*` | toolbar, tab bar, sidebar, details/grid views, preview, status bar, dialogs, palette, settings, theme, icons |
+| `ui/mod` | the layout: title bar, address row, sidebar, and the card holding command bar, panes, preview and status |
+| `ui/theme` | the palette (dark and light, Fluent-style values), the desktop's font in two weights, widget styling, the selection pill |
+| `ui/window` | Ferrox's own window frame: rounded background, edge resizing, dragging, minimise/maximise/close |
+| `ui/icons` | file icons and interface glyphs, painted as vector strokes (no icon theme or icon font needed) |
+| `ui/tabs`, `toolbar`, `commandbar`, `sidebar`, `files`, `preview`, `status`, `menus`, `dialogs` | one part of the window each |
+
+### The look
+
+Modelled on rustyfiles' Fluent design: a quiet shell (title bar, address row, sidebar) around a rounded
+card that holds the files. Selection is a neutral fill with a 3 px accent pill; hover is a faint fill;
+rows are 30 px. The accent and dark/light mode follow the desktop (GNOME's `accent-color` and
+`color-scheme`) unless Settings says otherwise. Text uses the desktop's own font, found among the usual
+paths (Inter, Adwaita Sans, Ubuntu Sans, Cantarell, Noto Sans) in a regular and a semibold weight; without
+one, egui's bundled font is used. Every colour comes from `theme::Palette`: no part picks its own.
 
 ## Threading: the window never waits
 

@@ -1,74 +1,91 @@
-//! Navigation buttons, the location bar (breadcrumb, or a text field while editing) and the
-//! filter/search field.
+//! The address row: back, forward, up and refresh; the location as a breadcrumb in a pill (a text
+//! field while editing); and the search box, which filters as you type and searches subfolders on
+//! Enter.
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Key, RichText};
-use ferrox_core::{Location, ViewMode};
+use eframe::egui::{self, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use ferrox_core::Location;
 use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
-use super::icons::{Glyph, glyph_button};
+use super::icons::{Glyph, icon_button, paint_glyph};
+use super::theme::{self, Palette};
 use crate::actions::Action;
 use crate::app::{Cmd, FerroxApp};
 
+const H: f32 = 32.0;
+const SEARCH_W: f32 = 250.0;
+
 pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
+    let p = Palette::of(ui.ctx());
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         let pane = app.pane();
         let (back, fwd, up) = (pane.history.can_back(), pane.history.can_forward(), pane.dir().is_some_and(|d| d.parent().is_some()));
-        if glyph_button(ui, Glyph::Back, "Back (Alt+Left)", back).clicked() {
-            app.queue.push(Cmd::Run(Action::Back));
-        }
-        if glyph_button(ui, Glyph::Forward, "Forward (Alt+Right)", fwd).clicked() {
-            app.queue.push(Cmd::Run(Action::Forward));
-        }
-        if glyph_button(ui, Glyph::Up, "Parent folder (Alt+Up)", up).clicked() {
-            app.queue.push(Cmd::Run(Action::Up));
-        }
-        if glyph_button(ui, Glyph::Refresh, "Refresh (F5)", true).clicked() {
-            app.queue.push(Cmd::Run(Action::Refresh));
-        }
-
-        // Right side first, so the location bar takes whatever width is left.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glyph_button(ui, Glyph::Menu, "Command palette (Ctrl+Shift+P)", true).clicked() {
-                app.queue.push(Cmd::Run(Action::CommandPalette));
+        for (glyph, tip, enabled, action) in [
+            (Glyph::Back, "Back (Alt+Left)", back, Action::Back),
+            (Glyph::Forward, "Forward (Alt+Right)", fwd, Action::Forward),
+            (Glyph::Up, "Parent folder (Alt+Up)", up, Action::Up),
+            (Glyph::Refresh, "Refresh (F5)", true, Action::Refresh),
+        ] {
+            if icon_button(ui, glyph, tip, enabled).clicked() {
+                app.queue.push(Cmd::Run(action));
             }
-            let grid = app.settings.view == ViewMode::Grid;
-            if glyph_button(
-                ui,
-                if grid { Glyph::List } else { Glyph::Grid },
-                if grid { "Details view (Ctrl+1)" } else { "Grid view (Ctrl+2)" },
-                true,
-            )
-            .clicked()
-            {
-                app.queue.push(Cmd::Run(if grid { Action::ViewDetails } else { Action::ViewGrid }));
-            }
-            filter_field(app, ui);
-            ui.add_space(4.0);
-            location_bar(app, ui);
-        });
+        }
+        ui.add_space(6.0);
+        let search_w = SEARCH_W.min(ui.available_width() * 0.35);
+        let address_w = ui.available_width() - search_w - 8.0;
+        location_bar(app, ui, &p, address_w);
+        ui.add_space(8.0);
+        search_box(app, ui, &p, search_w);
     });
 }
 
-fn filter_field(app: &mut FerroxApp, ui: &mut egui::Ui) {
+/// A rounded field background; returns the rect inside it.
+fn pill(ui: &egui::Ui, rect: Rect, p: &Palette, focused: bool) {
+    ui.painter().rect(rect, theme::RADIUS_SM, p.control, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    if focused {
+        // Fluent's focused field: an accent line along the bottom.
+        let line = Rect::from_min_max(pos2(rect.min.x + 1.0, rect.max.y - 2.0), pos2(rect.max.x - 1.0, rect.max.y));
+        ui.painter().rect_filled(line, egui::CornerRadius { sw: theme::RADIUS_SM, se: theme::RADIUS_SM, ..Default::default() }, p.accent);
+    }
+}
+
+fn search_box(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
     let ctx = ui.ctx().clone();
     let (sort, hidden) = (app.settings.sort, app.settings.show_hidden);
     let focus = std::mem::take(&mut app.focus_filter);
     let pane = app.pane_mut();
-    let searching = pane.search.as_ref().map(|s| s.running);
-    let hint = if pane.dir().is_some() { "Filter — Enter searches subfolders" } else { "Filter" };
+    let searching = pane.search.as_ref().is_some_and(|s| s.running);
+    let hint = match pane.dir() {
+        Some(_) => format!("Search {}", pane.title()),
+        None => "Filter".to_string(),
+    };
     let mut text = match &pane.search {
         Some(s) => s.query.clone(),
         None => pane.filter_text.clone(),
     };
-    let resp = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(230.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, H), Sense::hover());
+    let id = egui::Id::unique("search-box");
+    let focused = ui.memory(|m| m.has_focus(id));
+    pill(ui, rect, p, focused);
+    paint_glyph(ui.painter(), Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(14.0, 14.0)), Glyph::Search, p.text2);
+    let field = Rect::from_min_max(pos2(rect.min.x + 32.0, rect.min.y), pos2(rect.max.x - if searching { 28.0 } else { 8.0 }, rect.max.y));
+    let resp = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new(hint).color(p.text3))
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(field.width()),
+    );
+    if searching {
+        ui.put(Rect::from_center_size(pos2(rect.max.x - 16.0, rect.center().y), vec2(14.0, 14.0)), egui::Spinner::new().size(14.0));
+    }
     if focus {
         resp.request_focus();
-    }
-    if searching == Some(true) {
-        ui.spinner();
     }
     if resp.changed() {
         if pane.search.is_some() {
@@ -86,16 +103,23 @@ fn filter_field(app: &mut FerroxApp, ui: &mut egui::Ui) {
         pane.rebuild(sort, hidden);
         resp.surrender_focus();
     }
+    resp.on_hover_text("Filter this folder; Enter searches subfolders too (Ctrl+F)");
 }
 
-fn location_bar(app: &mut FerroxApp, ui: &mut egui::Ui) {
-    let width = ui.available_width();
+fn location_bar(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), H), Sense::hover());
+    let id = egui::Id::unique("address");
     if std::mem::take(&mut app.focus_address) {
         app.address_edit = Some(app.pane().dir().map(|d| d.display().to_string()).unwrap_or_default());
-        ui.memory_mut(|m| m.request_focus(egui::Id::unique("address")));
+        ui.memory_mut(|m| m.request_focus(id));
     }
     if let Some(text) = &mut app.address_edit {
-        let resp = ui.add(egui::TextEdit::singleline(text).id(egui::Id::unique("address")).desired_width(width));
+        pill(ui, rect, p, true);
+        let field = rect.shrink2(vec2(10.0, 0.0));
+        let resp = ui.put(
+            field,
+            egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).desired_width(field.width()),
+        );
         if resp.lost_focus() {
             let entered = ui.input(|i| i.key_pressed(Key::Enter));
             let text = std::mem::take(text);
@@ -110,7 +134,8 @@ fn location_bar(app: &mut FerroxApp, ui: &mut egui::Ui) {
         }
         return;
     }
-    breadcrumb(app, ui, width);
+    pill(ui, rect, p, false);
+    breadcrumb(app, ui, p, rect);
 }
 
 /// `~` expands to home; relative paths are taken from the open folder.
@@ -132,63 +157,81 @@ pub fn resolve(text: &str, base: Option<&Path>) -> Option<PathBuf> {
     Some(p)
 }
 
-fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, width: f32) {
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke);
-    let resp = frame
-        .show(ui, |ui| {
-            ui.set_width(width - 10.0);
-            ui.set_height(24.0);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let pane = app.pane();
-                let crumbs: Vec<(String, Location)> = match &pane.location {
-                    Location::Trash => vec![("Trash".into(), Location::Trash)],
-                    Location::Dir(d) => crumbs(d),
-                };
-                // Long paths: keep the tail visible, as that's where you are.
-                let budget = ui.available_width() - 30.0;
-                let mut used = 0.0;
-                let mut start = crumbs.len();
-                while start > 0 {
-                    let w = crumbs[start - 1].0.len() as f32 * 7.5 + 22.0;
-                    if used + w > budget && start < crumbs.len() {
-                        break;
-                    }
-                    used += w;
-                    start -= 1;
-                }
-                if start > 0 {
-                    ui.label(RichText::new("…").weak());
-                }
-                let last = crumbs.len().saturating_sub(1);
-                for (i, (name, loc)) in crumbs.iter().enumerate().skip(start) {
-                    if i > start || start > 0 {
-                        ui.label(RichText::new(" › ").weak());
-                    }
-                    let text = if i == last { RichText::new(name).strong() } else { RichText::new(name) };
-                    let r = ui.add(egui::Button::new(text).frame(false));
-                    if r.clicked() {
-                        app.queue.push(Cmd::Go(loc.clone()));
-                    }
-                    if let (Some(drop), Location::Dir(d)) = (r.dnd_release_payload::<DragPaths>(), loc) {
-                        let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-                        app.queue.push(Cmd::Transfer { sources: drop.0.clone(), dest: d.clone(), mode });
-                    }
-                }
-                // The empty rest of the bar switches to typing, like other file managers.
-                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
-                rest.clicked()
-            })
-            .inner
+fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
+    let pane = app.pane();
+    let crumbs: Vec<(String, Location)> = match &pane.location {
+        Location::Trash => vec![("Trash".into(), Location::Trash)],
+        Location::Dir(d) => crumbs(d),
+    };
+    let lead = match &pane.location {
+        Location::Trash => Glyph::Trash,
+        Location::Dir(d) if d.starts_with(crate::app::home()) => Glyph::Home,
+        Location::Dir(_) => Glyph::Drive,
+    };
+    let inner = rect.shrink2(vec2(6.0, 0.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let (icon_rect, icon) = ui.allocate_exact_size(vec2(26.0, H - 6.0), Sense::click());
+    if icon.hovered() {
+        ui.painter().rect_filled(icon_rect, 4.0, p.hover);
+    }
+    paint_glyph(ui.painter(), Rect::from_center_size(icon_rect.center(), vec2(15.0, 15.0)), lead, p.text2);
+    if icon.on_hover_text("Home").clicked() {
+        app.queue.push(Cmd::Go(Location::Dir(crate::app::home())));
+    }
+
+    // Measure the crumbs, and keep the tail visible on long paths: that's where you are.
+    let last = crumbs.len().saturating_sub(1);
+    let widths: Vec<f32> = crumbs
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let font = if i == last { theme::strong(13.5) } else { theme::body(13.5) };
+            ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font, p.text).size().x) + 16.0 + 16.0
         })
-        .inner;
-    if resp {
+        .collect();
+    let budget = ui.available_width() - 40.0;
+    let mut used = 0.0;
+    let mut start = crumbs.len();
+    while start > 0 && (used + widths[start - 1] <= budget || start == crumbs.len()) {
+        used += widths[start - 1];
+        start -= 1;
+    }
+    if start > 0 {
+        chevron(&mut ui, p);
+        ui.label(egui::RichText::new("…").color(p.text3));
+    }
+    for (i, (name, loc)) in crumbs.iter().enumerate().skip(start) {
+        chevron(&mut ui, p);
+        let font = if i == last { theme::strong(13.5) } else { theme::body(13.5) };
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font, if i == last { p.text } else { p.text2 }));
+        let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, H - 6.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 4.0, p.hover);
+        }
+        let drop = resp.dnd_hover_payload::<DragPaths>().is_some();
+        if drop {
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+        }
+        ui.painter().galley(pos2(r.min.x + 6.0, r.center().y - galley.size().y / 2.0), galley, p.text);
+        if resp.clicked() {
+            app.queue.push(Cmd::Go(loc.clone()));
+        }
+        if let (Some(drop), Location::Dir(d)) = (resp.dnd_release_payload::<DragPaths>(), loc) {
+            let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
+            app.queue.push(Cmd::Transfer { sources: drop.0.clone(), dest: d.clone(), mode });
+        }
+    }
+    // The empty rest of the bar switches to typing, like other file managers.
+    let rest = ui.allocate_response(ui.available_size(), Sense::click());
+    if rest.on_hover_cursor(egui::CursorIcon::Text).clicked() {
         app.focus_address = true;
     }
+}
+
+fn chevron(ui: &mut egui::Ui, p: &Palette) {
+    let (r, _) = ui.allocate_exact_size(vec2(16.0, H - 6.0), Sense::hover());
+    paint_glyph(ui.painter(), Rect::from_center_size(r.center(), vec2(10.0, 10.0)), Glyph::ChevronRight, p.text3);
 }
 
 fn crumbs(dir: &Path) -> Vec<(String, Location)> {

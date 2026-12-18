@@ -40,14 +40,19 @@ fn main() -> eframe::Result {
         folders.push(if p.is_file() { p.parent().map(PathBuf::from).unwrap_or(p) } else { p });
     }
 
+    // Read before the window exists: it decides who draws the title bar.
+    let settings = ferrox_core::Settings::load(&ferrox_core::Settings::default_path());
+    let own_frame = !settings.system_titlebar;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Ferrox")
+            .with_decorations(!own_frame)
+            .with_transparent(own_frame)
             .with_app_id("io.github.ferrox.Ferrox")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([560.0, 360.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("Ferrox", options, Box::new(move |cc| Ok(Box::new(app::FerroxApp::new(cc, folders)))))
+    eframe::run_native("Ferrox", options, Box::new(move |cc| Ok(Box::new(app::FerroxApp::new(cc, folders, settings)))))
 }

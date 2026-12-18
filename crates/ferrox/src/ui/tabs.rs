@@ -1,69 +1,103 @@
-//! The tab bar. Middle-click closes; a drop on a tab moves (Ctrl: copies) into its folder.
+//! The title bar: sidebar toggle, the tabs, a new-tab button, and (with our own frame) the drag
+//! area and window buttons. Middle-click closes a tab; a drop on a tab moves (Ctrl: copies) into
+//! its folder.
 
-use eframe::egui::{self, Sense, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
+use super::icons::{Glyph, icon_button, paint_glyph};
+use super::theme::{self, Palette};
+use super::window;
 use crate::actions::Action;
 use crate::app::{Cmd, FerroxApp};
 
-pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
-    let accent = super::theme::accent(&app.settings);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let closable = app.tabs.len() > 1;
-        for (i, tab) in app.tabs.iter().enumerate() {
-            let active = i == app.active_tab;
-            let title = tab.panes.iter().map(|p| p.title()).collect::<Vec<_>>().join("  |  ");
-            let width = (ui.available_width() / (app.tabs.len() - i) as f32 - 4.0).clamp(80.0, 220.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-            let visuals = ui.visuals();
-            let fill = if active {
-                visuals.panel_fill
-            } else if resp.hovered() {
-                visuals.faint_bg_color
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-            ui.painter().rect_filled(rect, 7.0, fill);
-            if active {
-                let line = egui::Rect::from_min_size(rect.left_bottom() - vec2(-10.0, 2.0), vec2(rect.width() - 20.0, 2.0));
-                ui.painter().rect_filled(line, 1.0, accent);
-            }
-            let close_rect = egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
-            let text_rect = egui::Rect::from_min_max(rect.min + vec2(10.0, 0.0), egui::pos2(close_rect.min.x - 2.0, rect.max.y));
-            let color = if active { visuals.strong_text_color() } else { visuals.text_color() };
-            let galley = ui.painter().layout(title.clone(), egui::FontId::proportional(13.5), color, text_rect.width());
-            let galley = if galley.rows.len() > 1 {
-                ui.painter().layout_no_wrap(truncate(&title, (text_rect.width() / 7.5) as usize), egui::FontId::proportional(13.5), color)
-            } else {
-                galley
-            };
-            ui.painter().galley(egui::pos2(text_rect.min.x, rect.center().y - galley.size().y / 2.0), galley, color);
+const TAB_H: f32 = 32.0;
 
-            let close = closable && ui.interact(close_rect, ui.scope_id().with(("tab-close", i)), Sense::click()).clicked();
-            if (resp.hovered() || active) && closable {
-                super::icons::paint_glyph(ui.painter(), close_rect.shrink(4.0), super::icons::Glyph::Close, visuals.weak_text_color());
-            }
-            if close || resp.middle_clicked() {
-                app.queue.push(Cmd::CloseTabAt(i));
-            } else if resp.clicked() {
-                app.queue.push(Cmd::ActivateTab(i));
-            }
-            let resp = resp.on_hover_text(tab.pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tab.pane().title()));
-            if let (Some(payload), Some(dir)) = (resp.dnd_release_payload::<DragPaths>(), tab.pane().dir()) {
-                let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-                app.queue.push(Cmd::Transfer { sources: payload.0.clone(), dest: dir.to_path_buf(), mode });
-            } else if resp.dnd_hover_payload::<DragPaths>().is_some() {
-                ui.painter().rect_stroke(rect, 7.0, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
-            }
+pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
+    let p = Palette::of(ui.ctx());
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if icon_button(ui, Glyph::Sidebar, "Sidebar (Ctrl+B)", true).clicked() {
+            app.queue.push(Cmd::Run(Action::ToggleSidebar));
         }
-        if super::icons::glyph_button(ui, super::icons::Glyph::Plus, "New tab (Ctrl+T)", true).clicked() {
+        ui.add_space(2.0);
+
+        let reserved = 40.0 + if own_frame { window::CONTROLS_W + 40.0 } else { 0.0 };
+        let room = (ui.available_width() - reserved).max(120.0);
+        let width = (room / app.tabs.len() as f32 - 4.0).clamp(96.0, 230.0);
+        let closable = app.tabs.len() > 1;
+        for i in 0..app.tabs.len() {
+            tab(app, ui, &p, i, width, closable);
+        }
+        if icon_button(ui, Glyph::Plus, "New tab (Ctrl+T)", true).clicked() {
             app.queue.push(Cmd::Run(Action::NewTab));
+        }
+
+        if own_frame {
+            let rest = ui.available_rect_before_wrap();
+            let drag = Rect::from_min_max(rest.min, pos2(rest.max.x - window::CONTROLS_W, rest.max.y));
+            window::drag_area(ui, drag);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                window::controls(ui, &p);
+            });
         }
     });
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>()) }
+fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32, closable: bool) {
+    let tab = &app.tabs[i];
+    let active = i == app.active_tab;
+    let title = tab.panes.iter().map(|p| p.title()).collect::<Vec<_>>().join("  ·  ");
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_H), Sense::click());
+    let fill = if active {
+        p.control
+    } else if resp.hovered() {
+        p.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    if active {
+        ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    }
+
+    let icon = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(15.0, 15.0));
+    let glyph = if tab.pane().is_trash() { Glyph::Trash } else { Glyph::Folder };
+    paint_glyph(ui.painter(), icon, glyph, if active { p.accent } else { p.text2 });
+
+    let close_rect = Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(22.0, 22.0));
+    let show_close = closable && (resp.hovered() || active);
+    let text_right = if show_close { close_rect.min.x - 4.0 } else { rect.max.x - 10.0 };
+    let text_rect = Rect::from_min_max(pos2(icon.max.x + 8.0, rect.min.y), pos2(text_right, rect.max.y));
+    let color = if active { p.text } else { p.text2 };
+    let mut job = egui::text::LayoutJob::simple_singleline(title, theme::body(13.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width().max(1.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(pos2(text_rect.min.x, rect.center().y - galley.size().y / 2.0), galley, color);
+
+    let close = closable && {
+        let c = ui.interact(close_rect, egui::Id::unique(("tab-close", i)), Sense::click());
+        if show_close {
+            if c.hovered() {
+                ui.painter().rect_filled(close_rect, 4.0, p.hover);
+            }
+            paint_glyph(ui.painter(), close_rect.shrink(6.0), Glyph::Close, p.text2);
+        }
+        c.clicked()
+    };
+    if close || resp.middle_clicked() {
+        app.queue.push(Cmd::CloseTabAt(i));
+    } else if resp.clicked() {
+        app.queue.push(Cmd::ActivateTab(i));
+    }
+    let tip = tab.pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tab.pane().title());
+    let resp = resp.on_hover_text(tip);
+    if let (Some(payload), Some(dir)) = (resp.dnd_release_payload::<DragPaths>(), tab.pane().dir()) {
+        let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
+        app.queue.push(Cmd::Transfer { sources: payload.0.clone(), dest: dir.to_path_buf(), mode });
+    } else if resp.dnd_hover_payload::<DragPaths>().is_some() {
+        ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
 }

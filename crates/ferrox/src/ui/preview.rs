@@ -7,6 +7,7 @@ use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions};
 use ferrox_core::{Entry, FileKind, format};
 
 use super::icons;
+use super::theme::{self, Palette};
 use crate::app::FerroxApp;
 
 const TEXT_LIMIT: usize = 96 * 1024;
@@ -127,23 +128,71 @@ fn big_icon(ui: &mut egui::Ui, entry: Option<&Entry>) {
 }
 
 pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
+    let p = Palette::of(ui.ctx());
     let pane = app.pane();
     let entry = pane.cursor.as_ref().and_then(|c| pane.find(c)).or_else(|| pane.selection().first().copied()).cloned();
     let Some(entry) = entry else {
         app.preview = Preview::default();
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Select a file to preview it").weak()));
+        let c = ui.max_rect().center() - egui::vec2(0.0, 20.0);
+        icons::paint_glyph(ui.painter(), egui::Rect::from_center_size(c, egui::vec2(40.0, 40.0)), icons::Glyph::PreviewPane, p.text3);
+        ui.painter().text(
+            c + egui::vec2(0.0, 40.0),
+            egui::Align2::CENTER_CENTER,
+            "Select a file to preview it",
+            theme::body(12.5),
+            p.text3,
+        );
         return;
     };
     if app.preview.path.as_ref() != Some(&entry.path) {
         app.preview = Preview::load(ui.ctx(), entry.path.clone(), 1024);
     }
-    ui.label(RichText::new(&entry.name).strong().size(15.0));
-    let mut facts = vec![entry.file_kind.label().to_string()];
-    if !entry.is_dir() {
-        facts.push(format::size(entry.size));
+    app.preview.poll(ui.ctx());
+
+    // The picture: the image itself, else the item's icon, on a quiet rounded box.
+    let (frame, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 190.0), egui::Sense::hover());
+    ui.painter().rect_filled(frame, theme::RADIUS, p.control);
+    match &app.preview.content {
+        Content::Image(tex) => icons::paint_thumbnail(ui.painter(), frame.shrink(10.0), tex),
+        Content::Loading(_) => {
+            ui.put(egui::Rect::from_center_size(frame.center(), egui::vec2(20.0, 20.0)), egui::Spinner::new());
+        }
+        _ => icons::paint_entry(ui.painter(), egui::Rect::from_center_size(frame.center(), egui::vec2(96.0, 96.0)), &entry, p.dark),
     }
-    ui.label(RichText::new(facts.join(" · ")).weak());
-    ui.label(RichText::new(format!("Modified {}", format::date_full(entry.modified_ms))).weak().small());
-    ui.separator();
-    content(ui, &mut app.preview, Some(&entry));
+    ui.add_space(12.0);
+    ui.label(RichText::new(&entry.name).font(theme::strong(14.5)).color(p.text));
+    ui.add_space(8.0);
+
+    let mut facts: Vec<(&str, String)> = vec![("Type", if entry.is_dir() { "Folder".into() } else { entry.file_kind.label().to_string() })];
+    if !entry.is_dir() {
+        facts.push(("Size", format!("{} ({} bytes)", format::size(entry.size), entry.size)));
+    }
+    if let Content::Folder { items, hidden } = &app.preview.content {
+        let mut t = format::count(*items, "item", "items");
+        if *hidden > 0 {
+            t.push_str(&format!(", {hidden} hidden"));
+        }
+        facts.push(("Contains", t));
+    }
+    facts.push(("Modified", format::date_full(entry.modified_ms)));
+    if let Some(parent) = entry.path.parent() {
+        facts.push(("Location", parent.display().to_string()));
+    }
+    ui.spacing_mut().interact_size.y = 16.0;
+    egui::Grid::new("preview-facts").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+        for (k, v) in facts {
+            ui.label(RichText::new(k).size(12.0).color(p.text3));
+            ui.add(egui::Label::new(RichText::new(v).size(12.0).color(p.text2)).wrap());
+            ui.end_row();
+        }
+    });
+
+    if let Content::Text(t) = &app.preview.content {
+        ui.add_space(12.0);
+        egui::Frame::new().fill(p.control).corner_radius(theme::RADIUS_SM).inner_margin(10).show(ui, |ui| {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(t.as_str()).monospace().size(12.0).color(p.text2)).selectable(true).extend());
+            });
+        });
+    }
 }

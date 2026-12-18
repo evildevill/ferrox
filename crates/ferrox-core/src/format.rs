@@ -23,8 +23,8 @@ pub fn date(ms: i64) -> String {
     let now = Local::now();
     let days = now.date_naive().signed_duration_since(t.date_naive()).num_days();
     match days {
-        0 => t.format("%H:%M").to_string(),
-        1 => format!("Yesterday {}", t.format("%H:%M")),
+        0 => format!("Today, {}", t.format("%H:%M")),
+        1 => format!("Yesterday, {}", t.format("%H:%M")),
         _ if t.format("%Y").to_string() == now.format("%Y").to_string() => t.format("%d %b %H:%M").to_string(),
         _ => t.format("%d %b %Y").to_string(),
     }

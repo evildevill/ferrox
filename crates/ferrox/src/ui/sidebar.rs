@@ -1,25 +1,36 @@
-//! Places, bookmarks and devices. Every row is a drop target.
+//! The sidebar: Home, your folders, bookmarks, drives with their free space, and the Trash, with
+//! Settings at the bottom. Every row is a drop target.
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, RichText, Sense, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_core::Location;
 use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
 use super::icons::{Glyph, paint_glyph};
+use super::theme::{self, Palette};
+use crate::actions::Action;
 use crate::app::{Cmd, FerroxApp};
 
-pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let current = app.pane().location.clone();
-        let accent = super::theme::accent(&app.settings);
-        let mut cmds = Vec::new();
+const ROW_H: f32 = 32.0;
 
-        heading(ui, "Places");
-        for f in &app.places.user {
+pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
+    let p = Palette::of(ui.ctx());
+    let current = app.pane().location.clone();
+    let mut cmds = Vec::new();
+    let foot = ROW_H + 10.0;
+    egui::ScrollArea::vertical().max_height(ui.available_height() - foot).auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut places = app.places.user.iter();
+        if let Some(home) = places.next() {
+            row(ui, &p, Glyph::Home, home.name, Location::Dir(home.path.clone()), &current, None, &mut cmds);
+        }
+        if places.len() > 0 {
+            heading(ui, &p, "Places");
+        }
+        for f in places {
             let icon = match f.name {
-                "Home" => Glyph::Home,
                 "Desktop" => Glyph::Desktop,
                 "Documents" => Glyph::Documents,
                 "Downloads" => Glyph::Downloads,
@@ -28,15 +39,14 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
                 "Videos" => Glyph::Videos,
                 _ => Glyph::Folder,
             };
-            row(ui, icon, f.name, Location::Dir(f.path.clone()), &current, accent, None, &mut cmds);
+            row(ui, &p, icon, f.name, Location::Dir(f.path.clone()), &current, None, &mut cmds);
         }
-        row(ui, Glyph::Trash, "Trash", Location::Trash, &current, accent, None, &mut cmds);
 
         if !app.settings.bookmarks.is_empty() {
-            heading(ui, "Bookmarks");
+            heading(ui, &p, "Bookmarks");
             for b in app.settings.bookmarks.clone() {
                 let name = b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| b.display().to_string());
-                let r = row(ui, Glyph::Star, &name, Location::Dir(b.clone()), &current, accent, None, &mut cmds);
+                let r = row(ui, &p, Glyph::Star, &name, Location::Dir(b.clone()), &current, None, &mut cmds);
                 r.on_hover_text(b.display().to_string()).context_menu(|ui| {
                     if ui.button("Remove bookmark").clicked() {
                         cmds.push(Cmd::ToggleBookmark(b.clone()));
@@ -50,7 +60,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             }
         }
 
-        heading(ui, "Devices");
+        heading(ui, &p, "Drives");
         for (m, space) in &app.places.mounts {
             let icon = if m.network {
                 Glyph::Network
@@ -60,7 +70,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
                 Glyph::Drive
             };
             let usage = space.filter(|s| s.total > 0).map(|s| 1.0 - s.free as f32 / s.total as f32);
-            let r = row(ui, icon, &m.label, Location::Dir(m.mount_point.clone()), &current, accent, usage, &mut cmds);
+            let r = row(ui, &p, icon, &m.label, Location::Dir(m.mount_point.clone()), &current, usage, &mut cmds);
             let tip = match space {
                 Some(s) => format!(
                     "{}\n{} free of {}\n{} ({})",
@@ -74,55 +84,72 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             };
             r.on_hover_text(tip);
         }
-        app.queue.extend(cmds);
+        ui.add_space(8.0);
+        row(ui, &p, Glyph::Trash, "Trash", Location::Trash, &current, None, &mut cmds);
     });
+
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+        paint_row(ui, &p, rect, Glyph::Settings, "Settings", false, resp.hovered());
+        if resp.clicked() {
+            cmds.push(Cmd::Run(Action::Settings));
+        }
+        ui.painter().hline(rect.x_range(), rect.min.y - 5.0, Stroke::new(1.0, p.divider));
+    });
+    app.queue.extend(cmds);
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(text).small().strong().color(ui.visuals().weak_text_color()));
-    ui.add_space(2.0);
+fn heading(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.add_space(10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    ui.painter().text(pos2(rect.min.x + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, text, theme::body(theme::SMALL), p.text3);
+}
+
+fn paint_row(ui: &egui::Ui, p: &Palette, rect: Rect, icon: Glyph, name: &str, selected: bool, hovered: bool) {
+    if selected {
+        theme::paint_selection(ui.painter(), rect, p, true);
+    } else if hovered {
+        ui.painter().rect_filled(rect, 4.0, p.hover);
+    }
+    let y = rect.min.y + ROW_H / 2.0;
+    paint_glyph(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.min.x + 20.0, y), vec2(16.0, 16.0)),
+        icon,
+        if selected { p.accent } else { p.text2 },
+    );
+    let galley = {
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), theme::body(theme::BODY), p.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 48.0).max(1.0));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    ui.painter().galley(pos2(rect.min.x + 40.0, y - galley.size().y / 2.0), galley, p.text);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn row(
     ui: &mut egui::Ui,
+    p: &Palette,
     icon: Glyph,
     name: &str,
     loc: Location,
     current: &Location,
-    accent: egui::Color32,
     usage: Option<f32>,
     cmds: &mut Vec<Cmd>,
 ) -> egui::Response {
-    let h = if usage.is_some() { 38.0 } else { 28.0 };
+    let h = if usage.is_some() { ROW_H + 8.0 } else { ROW_H };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let selected = &loc == current;
-    let hover_drop = resp.dnd_hover_payload::<DragPaths>().is_some() && loc.dir().is_some();
-    let visuals = ui.visuals();
-    if selected {
-        ui.painter().rect_filled(rect, 6.0, visuals.selection.bg_fill);
-    } else if resp.hovered() || hover_drop {
-        ui.painter().rect_filled(rect, 6.0, visuals.faint_bg_color);
-    }
+    let hover_drop = resp.dnd_hover_payload::<DragPaths>().is_some();
+    paint_row(ui, p, rect, icon, name, &loc == current, resp.hovered() || hover_drop);
     if hover_drop {
-        ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
     }
-    let text_y = rect.min.y + 14.0;
-    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.min.x + 18.0, text_y), vec2(16.0, 16.0));
-    paint_glyph(ui.painter(), icon_rect, icon, if selected { visuals.strong_text_color() } else { accent });
-    ui.painter().text(
-        egui::pos2(rect.min.x + 36.0, text_y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::proportional(14.0),
-        visuals.text_color(),
-    );
     if let Some(u) = usage {
-        let bar = egui::Rect::from_min_size(egui::pos2(rect.min.x + 36.0, rect.max.y - 10.0), vec2(rect.width() - 46.0, 4.0));
-        ui.painter().rect_filled(bar, 2.0, visuals.faint_bg_color.gamma_multiply(1.6));
-        let fill = if u > 0.9 { egui::Color32::from_rgb(0xD6, 0x45, 0x45) } else { accent };
-        ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * u.clamp(0.0, 1.0), 4.0)), 2.0, fill);
+        // A thin bar under the name, as full as the drive.
+        let bar = Rect::from_min_size(pos2(rect.min.x + 40.0, rect.max.y - 8.0), vec2(rect.width() - 52.0, 3.0));
+        ui.painter().rect_filled(bar, 2.0, p.divider);
+        let fill = if u > 0.9 { Color32::from_rgb(0xE0, 0x4F, 0x4F) } else { p.accent };
+        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * u.clamp(0.0, 1.0), 3.0)), 2.0, fill);
     }
 
     if resp.clicked() {

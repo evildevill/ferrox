@@ -13,6 +13,7 @@ use crossbeam_channel::Receiver;
 use eframe::egui;
 use ferrox_core::{Location, Settings, SortKey, ViewMode};
 use ferrox_fs::apps::AppDb;
+use ferrox_fs::desktop::DesktopLook;
 use ferrox_fs::jobs::{JobSpec, TransferMode};
 use ferrox_fs::places::{Mount, Space, UserFolder};
 use ferrox_fs::watch::DirWatcher;
@@ -38,6 +39,7 @@ pub enum Cmd {
     CloseTabAt(usize),
     ToggleBookmark(PathBuf),
     SortBy(SortKey),
+    SetSort(ferrox_core::SortSpec),
     Restore(Vec<PathBuf>),
     PasteInto(PathBuf),
     Rename { from: PathBuf, to: String },
@@ -100,6 +102,11 @@ pub struct FerroxApp {
     pub dialog: Option<Dialog>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: Preview,
+    /// The desktop's accent and dark/light preference, read once in the background.
+    pub desktop: DesktopLook,
+    /// Whether we draw the window frame; fixed when the window opens.
+    pub own_frame: bool,
+    desktop_rx: Option<Receiver<DesktopLook>>,
     watcher: Option<DirWatcher>,
     watch_rx: Receiver<PathBuf>,
     changed_dirs: HashSet<PathBuf>,
@@ -113,11 +120,11 @@ pub struct FerroxApp {
 }
 
 impl FerroxApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>, settings: Settings) -> Self {
         let ctx = cc.egui_ctx.clone();
         let settings_path = Settings::default_path();
-        let settings = Settings::load(&settings_path);
-        ui::theme::apply(&ctx, &settings);
+        ui::theme::install_fonts(&ctx);
+        ui::theme::apply(&ctx, &settings, &DesktopLook::default());
 
         let mut tabs = Vec::new();
         for p in start.into_iter().filter(|p| p.is_dir()) {
@@ -142,8 +149,10 @@ impl FerroxApp {
         let c = ctx.clone();
         let watcher = DirWatcher::new(wtx, move || c.request_repaint_after(Duration::from_millis(150)));
         let apps_rx = Some(crate::worker::spawn(&ctx, AppDb::load));
+        let desktop_rx = Some(crate::worker::spawn(&ctx, ferrox_fs::desktop::look));
         let screenshot = std::env::var_os("FERROX_SCREENSHOT").map(|p| (PathBuf::from(p), 0));
 
+        let own_frame = !settings.system_titlebar;
         FerroxApp {
             settings,
             settings_path,
@@ -159,6 +168,9 @@ impl FerroxApp {
             dialog: None,
             toasts: Vec::new(),
             preview: Preview::default(),
+            desktop: DesktopLook::default(),
+            own_frame,
+            desktop_rx,
             watcher,
             watch_rx,
             changed_dirs: HashSet::new(),
@@ -223,6 +235,11 @@ impl FerroxApp {
         }
 
         // Sidebar places: re-read every few seconds (USB sticks come and go).
+        if let Some(look) = self.desktop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.desktop = look;
+            self.desktop_rx = None;
+            ui::theme::apply(ctx, &self.settings, &self.desktop);
+        }
         if let Some(rx) = &self.places.rx {
             if let Ok((user, mounts)) = rx.try_recv() {
                 self.places.user = user;
@@ -463,8 +480,13 @@ impl FerroxApp {
             }
             Cmd::Job(spec) => self.jobs.start(ctx, spec, Origin::User),
             Cmd::Toast(t) => self.toast(t),
+            Cmd::SetSort(sort) => {
+                self.settings.sort = sort;
+                self.resort();
+                self.save_settings();
+            }
             Cmd::SettingsChanged => {
-                ui::theme::apply(ctx, &self.settings);
+                ui::theme::apply(ctx, &self.settings, &self.desktop);
                 self.resort();
                 self.save_settings();
             }
@@ -774,8 +796,18 @@ impl FerroxApp {
 
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         // FERROX_SCREENSHOT=out.png: save the window once it has settled, then quit (docs, CI).
+        // FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings runs those actions first, to show a state.
         let Some((path, frames)) = &mut self.screenshot else { return };
         *frames += 1;
+        if *frames == 15 {
+            let wanted = std::env::var("FERROX_SCREENSHOT_ACTIONS").unwrap_or_default();
+            for name in wanted.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                match Action::ALL.iter().find(|a| format!("{a:?}") == name) {
+                    Some(a) => self.queue.push(Cmd::Run(*a)),
+                    None => log::warn!("FERROX_SCREENSHOT_ACTIONS: no action named {name}"),
+                }
+            }
+        }
         if *frames == 40 {
             let (path, c) = (path.clone(), ctx.clone());
             ctx.request_screenshot(move |img| {
@@ -795,6 +827,11 @@ impl FerroxApp {
 }
 
 impl eframe::App for FerroxApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Our own frame has rounded corners: what lies outside them stays see-through.
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);

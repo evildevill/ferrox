@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- New look, modelled on rustyfiles' Fluent design: Ferrox draws its own title bar with the tabs and
+  window buttons, the files sit on a rounded card with a command bar (New, cut, copy, paste, rename,
+  delete, properties, terminal, sort, view, panes), and the breadcrumb and search sit in rounded fields.
+- Follows the desktop: its dark/light style, its accent colour and its interface font.
+- Selection is a soft fill with an accent pill; folders are drawn in warm yellow; empty folders and
+  failed searches explain themselves.
+- The preview pane shows a large preview with the file's type, size, date and location.
+- Dates read "Today, 12:03" and "Yesterday, 09:10".
+- Settings: "Follow the desktop's accent", "Use the system title bar".
+- Fixed: in dual pane, the column headers of both panes shared their ids, so a click could act on the
+  wrong pane.
+
 ## 0.1.0 — 2026-12-18
 
 First release.

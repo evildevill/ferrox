@@ -6,6 +6,11 @@
   Written from scratch in Rust. One binary for every distribution, Wayland and X11.
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/dark.png" alt="Ferrox in dark mode: details view with the preview pane" width="49%">
+  <img src="docs/screenshots/light.png" alt="Ferrox in light mode: grid view" width="49%">
+</p>
+
 ---
 
 Ferrox brings the model of [rustyfiles](https://github.com/gelenmedya/rustyfiles) (Windows and macOS) to Linux:
@@ -38,8 +43,10 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
 - **Command palette** — `Ctrl+Shift+P` lists every command with its shortcut, and jumps to places.
 - **Clipboard interop** — copied files are also placed on the system clipboard as paths; paths copied in another
   program (plain or `file://`) paste into Ferrox as files.
-- **Looks** — dark, light or system theme, your accent colour, adjustable interface size; icons are drawn,
-  not loaded, so they are crisp at every zoom and need no icon theme.
+- **Looks** — a Fluent-style window: files on a rounded card with a command bar, tabs in the title bar,
+  a breadcrumb you can click or type into. It follows your desktop's dark/light style and accent colour
+  and uses its font (or your own choices in Settings); icons are drawn, not loaded, so they are crisp at
+  every zoom and need no icon theme. Prefer your window manager's title bar? One switch in Settings.
 
 ## Install
 
@@ -97,6 +104,7 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 |---|---|
 | `FERROX_CONFIG_DIR` | Keep settings in another folder (portable use, testing) |
 | `FERROX_SCREENSHOT=out.png` | Save a screenshot of the window once it has settled, then quit |
+| `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` | Run these actions before that screenshot |
 | `RUST_LOG=ferrox=debug` | More logging |
 
 ## Project
