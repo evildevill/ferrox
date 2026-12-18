@@ -25,6 +25,9 @@ pub struct Search {
     pub query: String,
     pub running: bool,
     pub scanned: u64,
+    /// Whether its first results have replaced what was shown before (the folder, or the results
+    /// of the query typed before), so typing never flashes an empty view.
+    fresh: bool,
     rx: Receiver<SearchEvent>,
     _handle: SearchHandle,
 }
@@ -42,6 +45,8 @@ pub struct Pane {
     anchor: Option<PathBuf>,
     pub filter_text: String,
     pub search: Option<Search>,
+    /// When the search box last changed: the search starts once typing pauses.
+    pub search_due: Option<std::time::Instant>,
     pub loading: bool,
     pub error: Option<String>,
     generation: u64,
@@ -71,6 +76,7 @@ impl Pane {
             anchor: None,
             filter_text: String::new(),
             search: None,
+            search_due: None,
             loading: false,
             error: None,
             generation: 0,
@@ -135,6 +141,7 @@ impl Pane {
         self.anchor = None;
         self.filter_text.clear();
         self.search = None;
+        self.search_due = None;
         self.renaming = None;
         self.refresh(ctx);
     }
@@ -177,6 +184,10 @@ impl Pane {
         }
         if let Some(s) = &mut self.search {
             for ev in s.rx.try_iter() {
+                if !s.fresh {
+                    s.fresh = true;
+                    self.entries.clear();
+                }
                 match ev {
                     SearchEvent::Found(v) => {
                         self.entries.extend(v);
@@ -198,8 +209,9 @@ impl Pane {
 
     /// Recomputes `visible` and drops selected paths that are gone.
     pub fn rebuild(&mut self, sort: SortSpec, show_hidden: bool) {
-        // In search results the filter already ran; the text field shows the query instead.
-        let filter = if self.search.is_some() { NameFilter::All } else { NameFilter::new(&self.filter_text) };
+        // Also over search results: while the next search is on its way, what is shown narrows
+        // with every key.
+        let filter = NameFilter::new(&self.filter_text);
         let mut idx: Vec<u32> = (0..self.entries.len() as u32)
             .filter(|&i| {
                 let e = &self.entries[i as usize];
@@ -230,15 +242,15 @@ impl Pane {
         let (tx, rx) = crossbeam_channel::unbounded();
         let c = ctx.clone();
         let handle = ferrox_fs::search::start(root, &query, show_hidden, tx, move || c.request_repaint());
-        self.entries.clear();
-        self.visible.clear();
         self.selected.clear();
         self.cursor = None;
+        self.search_due = None;
         self.generation += 1; // a listing still on its way no longer applies
-        self.search = Some(Search { query, running: true, scanned: 0, rx, _handle: handle });
+        self.search = Some(Search { query, running: true, scanned: 0, fresh: false, rx, _handle: handle });
     }
 
     pub fn end_search(&mut self, ctx: &egui::Context) {
+        self.search_due = None;
         if self.search.take().is_some() {
             self.filter_text.clear();
             self.refresh(ctx);

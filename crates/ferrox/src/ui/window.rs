@@ -2,7 +2,9 @@
 //! the rounded background, resizing from the edges, dragging by the title bar, and the
 //! minimise / maximise / close buttons.
 
-use eframe::egui::{self, Color32, CornerRadius, CursorIcon, Rect, ResizeDirection, Sense, Stroke, StrokeKind, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Rect, ResizeDirection, Sense, Stroke, StrokeKind, ViewportCommand, pos2, vec2,
+};
 
 use super::icons::{Glyph, paint_glyph};
 use super::theme::Palette;
@@ -64,36 +66,51 @@ pub fn drag_area(ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
-/// Minimise, maximise/restore and close, right-aligned in the title bar.
+/// macOS's traffic lights at the left of the title bar: close, minimise, zoom. Their symbols show
+/// while the pointer is over the group; they turn grey while the window is in the background.
 pub fn controls(ui: &mut egui::Ui, p: &Palette) {
-    let max = maximized(ui.ctx());
+    const LIGHT: f32 = 12.0;
+    const GAP: f32 = 8.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(CONTROLS_W, ui.available_height()), Sense::hover());
     let ctx = ui.ctx().clone();
-    if control(ui, p, Glyph::Close, "Close", true).clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
-    let (glyph, tip) = if max { (Glyph::Restore, "Restore") } else { (Glyph::Maximize, "Maximise") };
-    if control(ui, p, glyph, tip, false).clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-    }
-    if control(ui, p, Glyph::Minimize, "Minimise", false).clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    let group = Rect::from_center_size(rect.center(), vec2(3.0 * LIGHT + 2.0 * GAP + 8.0, LIGHT + 10.0));
+    let near = ui.rect_contains_pointer(group);
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+    let max = maximized(&ctx);
+    let lights = [
+        (Color32::from_rgb(0xFF, 0x5F, 0x57), Color32::from_rgb(0xE0, 0x44, 0x3E), Glyph::Close, "Close"),
+        (Color32::from_rgb(0xFE, 0xBC, 0x2E), Color32::from_rgb(0xDE, 0xA1, 0x23), Glyph::Minimize, "Minimise"),
+        (
+            Color32::from_rgb(0x28, 0xC8, 0x40),
+            Color32::from_rgb(0x1A, 0xAB, 0x29),
+            if max { Glyph::Restore } else { Glyph::Plus },
+            if max { "Restore" } else { "Zoom" },
+        ),
+    ];
+    for (i, (fill, rim, glyph, tip)) in lights.into_iter().enumerate() {
+        let c = pos2(group.min.x + 4.0 + LIGHT / 2.0 + i as f32 * (LIGHT + GAP), rect.center().y);
+        let hit = Rect::from_center_size(c, vec2(LIGHT + GAP, LIGHT + 8.0));
+        let resp = ui.interact(hit, egui::Id::unique(("traffic-light", i)), Sense::click()).on_hover_text(tip);
+        let (fill, rim) = if focused || near {
+            (if resp.is_pointer_button_down_on() { fill.lerp_to_gamma(Color32::BLACK, 0.18) } else { fill }, rim)
+        } else {
+            let grey = if p.dark { Color32::from_gray(0x55) } else { Color32::from_gray(0xD0) };
+            (grey, grey.lerp_to_gamma(Color32::BLACK, 0.08))
+        };
+        ui.painter().circle(c, LIGHT / 2.0, fill, Stroke::new(0.5, rim));
+        if near {
+            let ink = Color32::from_black_alpha(150);
+            paint_glyph(ui.painter(), Rect::from_center_size(c, vec2(8.5, 8.5)), glyph, ink);
+        }
+        if resp.clicked() {
+            ctx.send_viewport_cmd(match i {
+                0 => ViewportCommand::Close,
+                1 => ViewportCommand::Minimized(true),
+                _ => ViewportCommand::Maximized(!max),
+            });
+        }
     }
 }
 
 /// Width taken by [`controls`].
-pub const CONTROLS_W: f32 = 3.0 * 46.0;
-
-fn control(ui: &mut egui::Ui, p: &Palette, glyph: Glyph, tip: &str, close: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(46.0, ui.available_height()), Sense::click());
-    let hot = resp.hovered();
-    let (fill, color) = match (hot, close) {
-        (true, true) => (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE),
-        (true, false) => (if resp.is_pointer_button_down_on() { p.pressed } else { p.hover }, p.text),
-        _ => (Color32::TRANSPARENT, p.text2),
-    };
-    // The close button follows the window's rounded corner.
-    let radius = if close && !maximized(ui.ctx()) { CornerRadius { ne: CORNER, ..Default::default() } } else { CornerRadius::ZERO };
-    ui.painter().rect_filled(rect, radius, fill);
-    paint_glyph(ui.painter(), Rect::from_center_size(rect.center(), vec2(11.0, 11.0)), glyph, color);
-    resp.on_hover_text(tip)
-}
+pub const CONTROLS_W: f32 = 78.0;

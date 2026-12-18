@@ -43,7 +43,8 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<RgbaImage> {
     let (dir, px) = bucket(size);
     let cached = cache_path(&uri, dir);
     // Never cache thumbnails of the cache itself.
-    let inside_cache = abs.starts_with(cache_root());
+    // Nor thumbnails of what is inside an opened locked item: the cache is on the disk.
+    let inside_cache = abs.starts_with(cache_root()) || crate::vault::is_session_path(&abs);
 
     if let Ok(bytes) = std::fs::read(&cached)
         && text_chunk(&bytes, "Thumb::MTime").and_then(|v| v.parse::<u64>().ok()) == Some(mtime)

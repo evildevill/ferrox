@@ -6,8 +6,11 @@
 
 mod actions;
 mod app;
+mod integrate;
 mod jobs;
+mod opened;
 mod pane;
+mod shot;
 mod ui;
 mod worker;
 
@@ -49,11 +52,15 @@ fn main() -> eframe::Result {
             .with_decorations(!own_frame)
             // See-through, so the window can be translucent and have round corners.
             .with_transparent(true)
-            .with_app_id("io.github.ferrox.Ferrox")
+            .with_app_id(integrate::APP_ID)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([560.0, 360.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(integrate::window_icon().unwrap_or_default()),
         ..Default::default()
     };
+    if std::env::var_os("FERROX_SCREENSHOT").is_none() {
+        integrate::ensure_launcher();
+    }
     eframe::run_native("Ferrox", options, Box::new(move |cc| Ok(Box::new(app::FerroxApp::new(cc, folders, settings)))))
 }

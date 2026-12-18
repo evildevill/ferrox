@@ -142,7 +142,7 @@ pub fn apply(ctx: &egui::Context, settings: &Settings, desktop: &DesktopLook) {
         s.item_spacing = vec2(8.0, 6.0);
         s.button_padding = vec2(12.0, 5.0);
         s.interact_size.y = 30.0;
-        s.menu_margin = Margin::same(5);
+        s.menu_margin = Margin::same(6);
         s.window_margin = Margin::same(20);
         s.text_edit_width = 260.0;
         s.combo_height = 300.0;

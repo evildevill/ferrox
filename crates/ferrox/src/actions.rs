@@ -181,7 +181,7 @@ impl Action {
             Bookmark => "Bookmark this folder",
             EmptyTrash => "Empty Trash…",
             Lock => "Lock with PIN…",
-            Unlock => "Unlock…",
+            Unlock => "Unlock permanently…",
             CommandPalette => "Command palette",
             Settings => "Settings",
         }
@@ -275,7 +275,7 @@ pub fn format_shortcut(s: &KeyboardShortcut) -> String {
     if s.modifiers.shift {
         out.push_str("Shift+");
     }
-    out.push_str(s.logical_key.name());
+    out.push_str(s.logical_key.symbol_or_name());
     out
 }
 

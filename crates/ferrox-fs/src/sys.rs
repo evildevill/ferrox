@@ -23,6 +23,22 @@ pub fn statvfs(path: &Path) -> Option<Space> {
     Some(Space { total: st.f_blocks as u64 * frag, free: st.f_bavail as u64 * frag })
 }
 
+/// Whether `path` is on a file system kept in RAM (tmpfs, ramfs): what is written there never
+/// reaches a disk.
+pub fn is_ram_fs(path: &Path) -> bool {
+    const TMPFS_MAGIC: i64 = 0x0102_1994;
+    const RAMFS_MAGIC: i64 = 0x8584_58f6;
+    let Ok(c) = cpath(path) else { return false };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid C string and `st` a properly sized, writable struct.
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)] // f_type's width differs between architectures
+    let kind = st.f_type as i64;
+    kind == TMPFS_MAGIC || kind == RAMFS_MAGIC
+}
+
 /// Renames without ever replacing an existing destination (`renameat2(RENAME_NOREPLACE)`), so a
 /// file that appears between our check and the rename is never overwritten. Falls back to a
 /// check-then-rename on file systems that don't support the flag.

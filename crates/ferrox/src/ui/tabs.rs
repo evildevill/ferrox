@@ -18,12 +18,17 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
     let p = Palette::of(ui.ctx());
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
+        if own_frame {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            window::controls(ui, &p);
+            ui.spacing_mut().item_spacing.x = 4.0;
+        }
         if icon_button(ui, Glyph::Sidebar, "Sidebar (Ctrl+B)", true).clicked() {
             app.queue.push(Cmd::Run(Action::ToggleSidebar));
         }
         ui.add_space(2.0);
 
-        let reserved = 40.0 + if own_frame { window::CONTROLS_W + 40.0 } else { 0.0 };
+        let reserved = 40.0 + if own_frame { 60.0 } else { 0.0 };
         let room = (ui.available_width() - reserved).max(120.0);
         let width = (room / app.tabs.len() as f32 - 4.0).clamp(96.0, 230.0);
         let closable = app.tabs.len() > 1;
@@ -36,12 +41,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
 
         if own_frame {
             let rest = ui.available_rect_before_wrap();
-            let drag = Rect::from_min_max(rest.min, pos2(rest.max.x - window::CONTROLS_W, rest.max.y));
-            window::drag_area(ui, drag);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                window::controls(ui, &p);
-            });
+            window::drag_area(ui, rest);
         }
     });
 }

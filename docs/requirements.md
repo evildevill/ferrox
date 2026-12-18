@@ -44,14 +44,14 @@ Nautilus/Dolphin/Thunar, and rustyfiles users who move to Linux and expect the s
 - **FR-16** New folder, new empty file, rename (`F2`), bulk rename for a multi-selection (find/replace, numbering, case), duplicate.
 - **FR-17** Undo/redo (`Ctrl+Z`/`Ctrl+Y`) for rename, move, trash, new folder, copy.
 - **FR-18** Drag and drop: inside the app (folders, sidebar, other pane; `Ctrl` copies) and files dropped in from other apps.
-- **FR-19** Lock any file or folder with a 6–8 digit PIN so that neither its contents nor its name can be read outside Ferrox (terminal included); unlock with the PIN. Strongest available primitives (Argon2id, XChaCha20-Poly1305), an optional key tied to the computer, no data loss on failure or cancel, and honest guidance on what a short PIN can and can't protect against.
+- **FR-25** Lock any file or folder with a 6–8 digit PIN so that neither its contents nor its name can be read outside Ferrox (terminal included). Opening it with the PIN makes it usable for a while, decrypted in memory only, and it locks itself again when unused (configurable), on demand and when Ferrox closes, keeping changes; unlocking permanently is a separate, explicit action. Strongest available primitives (Argon2id, XChaCha20-Poly1305), an optional key tied to the computer, no data loss on failure or cancel, and honest guidance on what a short PIN can and can't protect against.
 
 ### Opening
 - **FR-19** Open with the default application; *Open with…* lists the installed applications for the file's type.
 - **FR-20** Open a terminal in the current folder (detects the installed terminal; overridable).
 
 ### Search and preview
-- **FR-21** Filter the folder as you type (`Ctrl+F`); `Enter` searches subfolders in the background, streaming results.
+- **FR-21** Live search (`Ctrl+F`): the view narrows as you type, and subfolders are searched in the background once typing pauses (`Enter` at once), streaming results.
 - **FR-22** Preview pane (`Alt+P`): image, text/code, folder summary, metadata. `Space` opens a quick preview.
 - **FR-23** Properties: size (folders counted in the background), dates, owner, permissions (editable).
 

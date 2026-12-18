@@ -33,7 +33,11 @@ pub enum Cmd {
     Open(Vec<PathBuf>),
     OpenInNewTab(PathBuf),
     OpenWithApp(String, Vec<PathBuf>),
-    Transfer { sources: Vec<PathBuf>, dest: PathBuf, mode: TransferMode },
+    Transfer {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        mode: TransferMode,
+    },
     FocusPane(usize),
     ActivateTab(usize),
     CloseTabAt(usize),
@@ -42,10 +46,17 @@ pub enum Cmd {
     SetSort(ferrox_core::SortSpec),
     Restore(Vec<PathBuf>),
     PasteInto(PathBuf),
-    Rename { from: PathBuf, to: String },
+    Rename {
+        from: PathBuf,
+        to: String,
+    },
     Job(JobSpec),
     Toast(String),
     SettingsChanged,
+    /// Open a locked item for a while, with this PIN.
+    OpenLocked(PathBuf, ferrox_core::pin::Pin),
+    /// Lock an opened item again now (by its locked file).
+    LockNow(PathBuf),
 }
 
 pub struct Tab {
@@ -104,6 +115,8 @@ pub struct FerroxApp {
     pub preview: Preview,
     /// The desktop's accent and dark/light preference, read once in the background.
     pub desktop: DesktopLook,
+    pub opened: crate::opened::Opened,
+    window_title: String,
     /// Whether we draw the window frame; fixed when the window opens.
     pub own_frame: bool,
     fonts_from_desktop: bool,
@@ -117,7 +130,7 @@ pub struct FerroxApp {
     pub focus_filter: bool,
     pub address_edit: Option<String>,
     pub queue: Vec<Cmd>,
-    screenshot: Option<(PathBuf, u32)>,
+    screenshot: Option<crate::shot::Shot>,
 }
 
 impl FerroxApp {
@@ -151,7 +164,7 @@ impl FerroxApp {
         let watcher = DirWatcher::new(wtx, move || c.request_repaint_after(Duration::from_millis(150)));
         let apps_rx = Some(crate::worker::spawn(&ctx, AppDb::load));
         let desktop_rx = Some(crate::worker::spawn(&ctx, ferrox_fs::desktop::look));
-        let screenshot = std::env::var_os("FERROX_SCREENSHOT").map(|p| (PathBuf::from(p), 0));
+        let screenshot = crate::shot::Shot::from_env();
 
         let own_frame = !settings.system_titlebar;
         let fonts_from_desktop = settings.desktop_font;
@@ -171,6 +184,8 @@ impl FerroxApp {
             toasts: Vec::new(),
             preview: Preview::default(),
             desktop: DesktopLook::default(),
+            opened: Default::default(),
+            window_title: String::new(),
             own_frame,
             fonts_from_desktop,
             desktop_rx,
@@ -207,12 +222,19 @@ impl FerroxApp {
     }
 
     fn save_settings(&mut self) {
+        // Never a path inside an opened locked item: it would name what is hidden, on the disk.
+        let opened = &self.opened;
+        let on_disk = |p: &Path| match opened.containing(p) {
+            Some((locked, _)) => locked.parent().map(Path::to_path_buf),
+            None if ferrox_fs::vault::is_session_path(p) => None,
+            None => Some(p.to_path_buf()),
+        };
         self.settings.session = self
             .tabs
             .iter()
             .filter_map(|t| {
-                let left = t.panes[0].dir()?.to_path_buf();
-                let right = t.panes.get(1).and_then(|p| p.dir()).map(Path::to_path_buf);
+                let left = on_disk(t.panes[0].dir()?)?;
+                let right = t.panes.get(1).and_then(|p| p.dir()).and_then(on_disk);
                 Some(ferrox_core::settings::SessionTab { left, right })
             })
             .collect();
@@ -457,6 +479,9 @@ impl FerroxApp {
                 }
             }
             Cmd::CloseTabAt(i) => self.close_tab(i),
+            Cmd::ToggleBookmark(p) if ferrox_fs::vault::is_session_path(&p) => {
+                self.toast("What is inside a locked item can't be bookmarked: the bookmark would name it");
+            }
             Cmd::ToggleBookmark(p) => {
                 self.settings.toggle_bookmark(&p);
                 self.save_settings();
@@ -497,6 +522,53 @@ impl FerroxApp {
                 self.resort();
                 self.save_settings();
             }
+            Cmd::OpenLocked(locked, pin) => self.opened.open(ctx, locked, pin),
+            Cmd::LockNow(locked) => self.opened.close(ctx, &locked),
+        }
+    }
+
+    /// Shows an opened locked item: a folder in this pane, a file in its app.
+    fn show_opened(&mut self, ctx: &egui::Context, item: PathBuf) {
+        if item.is_dir() {
+            self.pane_mut().navigate(ctx, Location::Dir(item));
+        } else if let Err(e) = ferrox_fs::launch::open_default(&item) {
+            self.toast(format!("Couldn't open {}: {e}", item.display()));
+        }
+    }
+
+    /// Opened locked items: results, and locking again what is no longer used.
+    fn pump_opened(&mut self, ctx: &egui::Context) {
+        let shown: Vec<PathBuf> = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.dir().map(Path::to_path_buf)).collect();
+        let after = Duration::from_secs(u64::from(self.settings.relock_minutes.max(1)) * 60);
+        for event in self.opened.pump(ctx, &shown, after) {
+            match event {
+                crate::opened::Event::Opened { locked, item } => {
+                    if matches!(&self.dialog, Some(Dialog::Unlock(f)) if f.paths == [locked.clone()]) {
+                        self.dialog = None;
+                    }
+                    self.show_opened(ctx, item);
+                }
+                crate::opened::Event::Failed { locked, error } => match &mut self.dialog {
+                    Some(Dialog::Unlock(f)) if f.paths == [locked.clone()] => {
+                        f.waiting = false;
+                        f.error = Some(error);
+                    }
+                    _ => self.toast(format!("Couldn't open {}: {error}", locked.display())),
+                },
+                crate::opened::Event::Closed { locked, root, name } => {
+                    // Panes inside it go back to where the locked file is.
+                    let back = locked.parent().map(Path::to_path_buf).unwrap_or_else(home);
+                    for tab in &mut self.tabs {
+                        for pane in &mut tab.panes {
+                            if pane.dir().is_some_and(|d| d.starts_with(&root)) {
+                                pane.navigate(ctx, Location::Dir(back.clone()));
+                            }
+                        }
+                    }
+                    self.toast(format!("{name} is locked again"));
+                }
+                crate::opened::Event::Message(m) => self.toast(m),
+            }
         }
     }
 
@@ -532,10 +604,14 @@ impl FerroxApp {
                 self.tabs.push(Tab::new(ctx, Location::Dir(d)));
             }
         }
-        // A locked item opens by being unlocked.
+        // A locked item opens for a while, after its PIN (or at once if it is open already).
         let (locked, files): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| ferrox_fs::vault::is_locked(p));
-        if !locked.is_empty() {
-            self.dialog = Some(Dialog::unlock(locked));
+        if let Some(l) = locked.into_iter().next() {
+            match self.opened.item_of(&l) {
+                Some(item) => self.show_opened(ctx, item),
+                None if self.opened.is_pending(&l) => {}
+                None => self.dialog = Some(Dialog::open_locked(l)),
+            }
         }
         for f in files {
             if let Err(e) = ferrox_fs::launch::open_default(&f) {
@@ -624,7 +700,15 @@ impl FerroxApp {
             Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Back => self.pane_mut().back(ctx),
             Forward => self.pane_mut().forward(ctx),
-            Up => self.pane_mut().up(ctx),
+            Up => {
+                // Up from an opened item leads to where its locked file is, not into memory.
+                let dir = self.pane().dir().map(Path::to_path_buf);
+                let to = dir.as_deref().and_then(|d| self.opened.containing(d)).filter(|(_, item)| dir.as_deref() == Some(*item));
+                match to.and_then(|(locked, _)| locked.parent()).map(Path::to_path_buf) {
+                    Some(parent) => self.pane_mut().navigate(ctx, Location::Dir(parent)),
+                    None => self.pane_mut().up(ctx),
+                }
+            }
             Home => self.pane_mut().navigate(ctx, Location::Dir(home())),
             Refresh => {
                 let pane = self.pane_mut();
@@ -697,7 +781,10 @@ impl FerroxApp {
                     return;
                 }
                 let (locked, open): (Vec<PathBuf>, Vec<PathBuf>) = selection.into_iter().partition(|p| ferrox_fs::vault::is_locked(p));
+                let here = self.pane().dir().and_then(|d| self.opened.containing(d)).map(|(l, _)| l.to_path_buf());
                 match action {
+                    // Nothing selected inside an opened item: lock it again now.
+                    Lock if open.is_empty() && locked.is_empty() && here.is_some() => self.opened.close(ctx, &here.unwrap_or_default()),
                     Lock if !open.is_empty() => self.dialog = Some(Dialog::lock(open)),
                     Lock if !locked.is_empty() => self.toast("Already locked"),
                     Unlock if !locked.is_empty() => self.dialog = Some(Dialog::unlock(locked)),
@@ -742,7 +829,8 @@ impl FerroxApp {
                 }
             }
             Trash => {
-                if self.pane().is_trash() {
+                // The Trash is on the disk; inside an opened locked item, deleting is for good.
+                if self.pane().is_trash() || selection.iter().any(|p| ferrox_fs::vault::is_session_path(p)) {
                     if !selection.is_empty() {
                         self.dialog = Some(Dialog::ConfirmDelete(selection));
                     }
@@ -820,34 +908,10 @@ impl FerroxApp {
     }
 
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
-        // FERROX_SCREENSHOT=out.png: save the window once it has settled, then quit (docs, CI).
-        // FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings runs those actions first, to show a state.
-        let Some((path, frames)) = &mut self.screenshot else { return };
-        *frames += 1;
-        if *frames == 15 {
-            let wanted = std::env::var("FERROX_SCREENSHOT_ACTIONS").unwrap_or_default();
-            for name in wanted.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-                match Action::ALL.iter().find(|a| format!("{a:?}") == name) {
-                    Some(a) => self.queue.push(Cmd::Run(*a)),
-                    None => log::warn!("FERROX_SCREENSHOT_ACTIONS: no action named {name}"),
-                }
-            }
-        }
-        if *frames == 40 {
-            let (path, c) = (path.clone(), ctx.clone());
-            ctx.request_screenshot(move |img| {
-                let [w, h] = img.resolution();
-                let rgba: Vec<u8> = img.pixels().iter().flat_map(|px| px.to_array()).collect();
-                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-                    && let Err(e) = buf.save(&path)
-                {
-                    log::error!("screenshot not saved: {e}");
-                }
-                c.send_viewport_cmd(egui::ViewportCommand::Close);
-                c.request_repaint();
-            });
-        }
-        ctx.request_repaint();
+        let Some(shot) = &mut self.screenshot else { return };
+        let actions = shot.actions();
+        shot.frame(ctx);
+        self.queue.extend(actions.into_iter().map(Cmd::Run));
     }
 }
 
@@ -857,9 +921,16 @@ impl eframe::App for FerroxApp {
         [0.0; 4]
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(shot) = &mut self.screenshot {
+            shot.input(raw);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
+        self.pump_opened(&ctx);
         self.input(&ctx);
         self.run_queue(&ctx);
         self.handle_external_drop(&ctx);
@@ -867,9 +938,16 @@ impl eframe::App for FerroxApp {
         ui::draw(self, ui);
 
         self.run_queue(&ctx);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        // Only when it changes: every viewport command asks for another frame, so sending it
+        // each frame would keep the window redrawing forever.
+        let title = self.title();
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_settings();
+            self.opened.close_all_now();
         }
         self.screenshot_hook(&ctx);
     }

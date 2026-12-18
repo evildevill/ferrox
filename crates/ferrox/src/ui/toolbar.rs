@@ -62,10 +62,7 @@ fn search_box(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
         Some(_) => format!("Search {}", pane.title()),
         None => "Filter".to_string(),
     };
-    let mut text = match &pane.search {
-        Some(s) => s.query.clone(),
-        None => pane.filter_text.clone(),
-    };
+    let mut text = pane.filter_text.clone();
     let (rect, _) = ui.allocate_exact_size(vec2(width, H), Sense::hover());
     let id = egui::Id::unique("search-box");
     let focused = ui.memory(|m| m.has_focus(id));
@@ -87,15 +84,27 @@ fn search_box(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
     if focus {
         resp.request_focus();
     }
+    // Live: what is shown narrows with every key, and once typing pauses the whole folder tree is
+    // searched (the search before is dropped). Enter searches at once.
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
     if resp.changed() {
-        if pane.search.is_some() {
-            pane.end_search(&ctx);
-        }
         pane.filter_text = text.clone();
+        if text.trim().is_empty() {
+            pane.end_search(&ctx);
+        } else if pane.dir().is_some() {
+            pane.search_due = Some(std::time::Instant::now());
+            ctx.request_repaint_after(PAUSE);
+        }
         pane.rebuild(sort, hidden);
     }
-    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let paused = pane.search_due.is_some_and(|t| t.elapsed() >= PAUSE);
+    if (enter || paused) && !text.trim().is_empty() && pane.search.as_ref().is_none_or(|s| s.query != text) {
         pane.start_search(&ctx, text, hidden);
+    } else if paused {
+        pane.search_due = None;
+    } else if let Some(t) = pane.search_due {
+        ctx.request_repaint_after(PAUSE.saturating_sub(t.elapsed()));
     }
     if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
         pane.end_search(&ctx);
@@ -159,11 +168,24 @@ pub fn resolve(text: &str, base: Option<&Path>) -> Option<PathBuf> {
 
 fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
     let pane = app.pane();
-    let crumbs: Vec<(String, Location)> = match &pane.location {
-        Location::Trash => vec![("Trash".into(), Location::Trash)],
-        Location::Dir(d) => crumbs(d),
+    // Inside an opened locked item the path is in memory; show it where its locked file is.
+    let opened = pane.dir().and_then(|d| app.opened.containing(d)).map(|(l, i)| (l.to_path_buf(), i.to_path_buf()));
+    let crumbs: Vec<(String, Location)> = match (&pane.location, &opened) {
+        (Location::Trash, _) => vec![("Trash".into(), Location::Trash)],
+        (Location::Dir(d), Some((locked, item))) => {
+            let mut c = locked.parent().map(crumbs).unwrap_or_default();
+            let mut base = item.clone();
+            c.push((item.file_name().unwrap_or_default().to_string_lossy().into_owned(), Location::Dir(base.clone())));
+            for part in d.strip_prefix(item).into_iter().flat_map(Path::components) {
+                base.push(part);
+                c.push((part.as_os_str().to_string_lossy().into_owned(), Location::Dir(base.clone())));
+            }
+            c
+        }
+        (Location::Dir(d), None) => crumbs(d),
     };
     let lead = match &pane.location {
+        _ if opened.is_some() => Glyph::Unlock,
         Location::Trash => Glyph::Trash,
         Location::Dir(d) if d.starts_with(crate::app::home()) => Glyph::Home,
         Location::Dir(_) => Glyph::Drive,

@@ -601,6 +601,14 @@ impl Runner {
     }
 
     fn trash(&mut self, paths: Vec<PathBuf>) -> Option<Done> {
+        // The Trash is on the disk: what is inside an opened locked item must not end up there.
+        let (inside, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| vault::is_session_path(p));
+        for p in inside {
+            self.fail(
+                &p,
+                "Inside a locked item: it can't go to the Trash (that would leave it unencrypted on the disk). Use Delete permanently",
+            );
+        }
         let trash = Trash::home();
         let trash_dev = {
             let _ = fs::create_dir_all(trash.files_dir());

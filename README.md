@@ -34,12 +34,15 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
 - **Trash** — the freedesktop.org Trash shared with every other app: restore, delete for good, empty.
 - **Lock with a PIN** — `Ctrl+Shift+L` seals any file or folder under a 6–8 digit PIN into one encrypted file
   with a random name: from a terminal (`ls`, `cat`, `strings`, `tar`) nothing of it can be read, not even its
-  name. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. Open it (or
-  `Ctrl+Shift+U`) to unlock. See [How locking works](#how-locking-works).
+  name. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. **Open** it with the
+  PIN to use it for a while: it is decrypted into memory only, your changes are kept, and it **locks itself
+  again** once unused for 5 minutes (adjustable), when you press *Lock now*, and when Ferrox closes.
+  *Unlock permanently…* (`Ctrl+Shift+U`) turns it back into a normal item. See
+  [How locking works](#how-locking-works).
 - **Opening** — default app, *Open with…* (from the installed `.desktop` files and your `mimeapps.list`), and a
   terminal in the current folder (`F4`; detects GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, WezTerm, foot…).
-- **Search** — the filter narrows the folder as you type (`*.rs` works); `Enter` searches all subfolders,
-  streaming results.
+- **Search** — live: what is shown narrows with every key (`*.rs` works), and once you pause typing all
+  subfolders are searched in the background, streaming results (`Enter` searches at once).
 - **Preview** — a preview pane (`Alt+P`) and Quick Look (`Space`, arrows move through the folder) for images
   and text/code.
 - **Sidebar** — your XDG folders, bookmarks (`Ctrl+D`), and mounted drives with their free space.
@@ -64,6 +67,13 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
   read back completely; unlocking unpacks into a private hidden folder and moves the item into place only
   once everything checked out. A wrong PIN changes nothing. Ferrox also clears cached thumbnails of what it
   locks.
+- **Opening for a while** checks the PIN and decrypts into a private folder in memory
+  (`$XDG_RUNTIME_DIR/ferrox-unlocked`, a tmpfs readable by you only): it never touches the disk, and the
+  locked file stays as it was until the item locks again. Then any changes are sealed back in (verified
+  before the locked file is replaced) and the memory copy is wiped. "Unused" means: not shown in a Ferrox
+  pane, not held open by another program, and not changed. Ferrox won't put what is inside into the Trash,
+  thumbnails or bookmarks, since those live on the disk. If Ferrox is killed while an item is open, the
+  memory copy stays until logout; opening the item again (with its PIN) picks it up, changes included.
 - **Lock to this computer only** adds 32 random bytes kept in `~/.local/share/ferrox/device.key` to the key.
   Without that file a copy of the locked item can't be cracked at all, whatever the PIN; but the item then
   unlocks only where that file is, so back it up.
@@ -72,8 +82,9 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
 strong PC needs about a day for every 6-digit PIN and a few months for every 8-digit one. For what matters
 most, use 8 digits *and* lock to this computer. There is no recovery for a forgotten PIN. Deleting the
 original can't guarantee that its old blocks are gone from an SSD or a copy-on-write file system: full-disk
-encryption covers that. While a folder is unlocked it is an ordinary folder again; lock it again when you
-are done.
+encryption covers that. While an item is open, the programs you open its files with can see them, and
+some keep their own traces (a "recent files" list, autosave copies); after *Unlock permanently* the item
+is an ordinary file or folder again.
 
 ## Install
 
@@ -102,7 +113,7 @@ Or just run it: `cargo run --release -- ~/Downloads`.
 | `Ctrl+Tab`, `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous tab |
 | `Alt+←` `Alt+→` `Alt+↑`, `Backspace` | Back, forward, parent folder |
 | `Ctrl+L` | Edit the location |
-| `Ctrl+F` | Filter; `Enter` searches subfolders |
+| `Ctrl+F` | Search (live; `Enter` searches at once) |
 | `Ctrl+Shift+P`, `F1` | Command palette |
 | `Ctrl+1` / `Ctrl+2` | Details / grid view |
 | `Ctrl+Shift+D` or `F3`, `F6` | Dual pane, switch pane |

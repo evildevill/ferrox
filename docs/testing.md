@@ -12,7 +12,7 @@ cargo test --workspace
 |---|---|
 | `ferrox-core` | natural sort (incl. huge numbers), folders-first and column clicks, glob/substring filter, history, size/date/permission formatting, name validation and conflict-free names, bulk-rename rules and conflict detection, `.trashinfo` round trip and tolerant parsing, percent-encoding round trip (non-UTF-8 safe), undo journal, settings round trip, partial files and broken-file quarantine |
 | `ferrox-fs` | listing of files, folders, links and broken links; `/proc/self/mountinfo` parsing (escapes, snaps, network mounts); `RENAME_NOREPLACE` never overwrites; `statvfs`; user names via NSS; the Trash (trash twice under one name, restore never overwrites, erase, refuse to trash the Trash); the job engine (copy tree with links, keep-both, merge-replace without leftovers, paste-in-place makes a copy, move and its undo, folder into itself refused, create never replaces, delete); `.desktop` parsing; `Exec` expansion is injection-safe; MIME lookup with fallbacks; recursive search skips hidden; thumbnail PNG text chunks and the spec's MD5 naming; text preview binary detection; folder totals and chmod |
-| `ferrox-core` (`pin`) / `ferrox-fs` (`vault`) | PIN rules (length, ASCII digits only, repeated digits and runs refused, never printed); lock/unlock round trip of a file (multi-segment) and of a folder with links and empty folders; neither name, content nor tar markers appear in the locked bytes; a wrong PIN changes nothing; a flipped bit, a cut at a segment boundary, a weakened header and a memory-bomb header are all refused with nothing unpacked; device key needed, other device refused, key file mode 600; cancel leaves the original and no partial file; unlock never replaces an existing item; refusals (already locked, home folder, not a locked file); the Lock and Unlock jobs end to end with the real Argon2 costs |
+| `ferrox-core` (`pin`) / `ferrox-fs` (`vault`) | PIN rules (length, ASCII digits only, repeated digits and runs refused, never printed); lock/unlock round trip of a file (multi-segment) and of a folder with links and empty folders; neither name, content nor tar markers appear in the locked bytes; a wrong PIN changes nothing; a flipped bit, a cut at a segment boundary, a weakened header and a memory-bomb header are all refused with nothing unpacked; device key needed, other device refused, key file mode 600; cancel leaves the original and no partial file; unlock never replaces an existing item; refusals (already locked, home folder, not a locked file); the Lock and Unlock jobs end to end with the real Argon2 costs; opening for a while decrypts into RAM, keeps the locked file while open, seals changes back and wipes RAM, leaves an unchanged item byte-for-byte alone, refuses a wrong PIN, picks up a session left by a crash (after the PIN), and sees a file held open by another process |
 | `ferrox` | every action listed once and no shortcut bound twice; selection with Ctrl/Shift; filter deselects hidden-away items; type-ahead; address resolution (`~`, relative, `file://`); breadcrumbs; palette fuzzy match |
 
 Tests use their own temporary folders and never touch the user's Trash, settings or files.
@@ -24,12 +24,16 @@ this machine (about 0.8 s here); keep it near a second when changing `KdfParams:
 
 `FERROX_SCREENSHOT=out.png` saves the window after it has settled and quits, so a layout can be checked
 without clicking. `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` runs actions first (names as in
-`actions.rs`), to show a selection, a dialog or dual pane. Combine with `FERROX_CONFIG_DIR` and a
+`actions.rs`), to show a selection, a dialog or dual pane. `FERROX_SCREENSHOT_INPUT` plays input first, one
+step a frame: `click@x,y`, `right@x,y`, `move@x,y`, `type@text`, `key@Enter`, `wait@ms` (for example
+`"right@300,216; move@330,300"` shows the context menu). Combine with `FERROX_CONFIG_DIR` and a
 hand-written `settings.toml` for a given state (grid view, light theme, preview pane). The README's
 screenshots are made this way, in a throwaway `HOME` so no real paths show.
 
 Measured on the development machine (release build, 12 threads, NVMe): a folder of 100,000 files is listed,
-sorted and drawn, from a cold start of the process to the saved screenshot, in **0.64 s**.
+sorted and drawn, from a cold start of the process to the saved screenshot, in **0.64 s**. Left alone, the
+window draws only when something changes: about 1% of one core while idle (it was about 40% before the
+window title stopped being re-sent every frame).
 
 ## Manual checklist (before a release)
 
@@ -52,6 +56,12 @@ Run with `FERROX_CONFIG_DIR=$(mktemp -d)` so your own settings stay untouched.
 - [ ] Properties: folder size counts up; toggling a permission changes the file (check with `ls -l`).
 - [ ] Settings: theme, accent, interface size apply immediately and survive a restart; tabs reopen.
 - [ ] Lock a folder with a PIN: `ls -la`, `file`, `strings` and `tar -tf` on the `.ferrox-lock` show nothing of it; a wrong PIN says so and changes nothing; the right PIN brings it back with its dates; "Lock to this computer only" creates `~/.local/share/ferrox/device.key` (mode 600).
+- [ ] Open a locked folder with its PIN: it shows under its own name with *Lock now*; nothing appears in the
+      folder holding the locked file; edit a file in it, go elsewhere, and after the set minutes it locks
+      itself ("… is locked again"); open it again and the edit is there. Same for a locked file opened in its
+      app: it stays open while the app has it. Quit Ferrox with an item open: `$XDG_RUNTIME_DIR/ferrox-unlocked`
+      is empty afterwards.
+- [ ] Type in the search box without pressing Enter: matches from subfolders appear after a short pause.
 - [ ] Wayland and X11 sessions (`WAYLAND_DISPLAY= ferrox` forces X11/XWayland).
 - [ ] Own title bar: drag the window by the empty title bar, double-click maximises, resize from every edge and corner, the three buttons work; with "Use the system title bar" and a restart, the window manager's bar is used instead.
 - [ ] Change GNOME's accent colour and dark/light style, restart Ferrox: it follows; with "Follow the desktop's accent" off, the chosen colour is used.

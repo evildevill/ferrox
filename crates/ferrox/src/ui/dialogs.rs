@@ -37,16 +37,21 @@ pub enum Dialog {
 /// The PIN typed into the lock and unlock dialogs. Its buffers are made big enough up front, so
 /// typing never moves the digits to new memory and leaves a copy behind; they are wiped on drop.
 pub struct PinForm {
-    paths: Vec<PathBuf>,
+    pub paths: Vec<PathBuf>,
     pin: Zeroizing<String>,
     again: Zeroizing<String>,
     device: bool,
+    /// Unlock for good, rather than open for a while.
+    permanent: bool,
+    /// Waiting for the PIN to be checked (opening).
+    pub waiting: bool,
+    pub error: Option<String>,
 }
 
 impl PinForm {
     fn new(paths: Vec<PathBuf>) -> Self {
         let field = || Zeroizing::new(String::with_capacity(64));
-        PinForm { paths, pin: field(), again: field(), device: false }
+        PinForm { paths, pin: field(), again: field(), device: false, permanent: true, waiting: false, error: None }
     }
 }
 
@@ -87,6 +92,11 @@ impl Dialog {
 
     pub fn unlock(paths: Vec<PathBuf>) -> Self {
         Dialog::Unlock(PinForm::new(paths))
+    }
+
+    /// Asks for the PIN to open a locked item for a while.
+    pub fn open_locked(path: PathBuf) -> Self {
+        Dialog::Unlock(PinForm { permanent: false, ..PinForm::new(vec![path]) })
     }
 }
 
@@ -439,23 +449,58 @@ fn lock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
 }
 
 fn unlock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
-    modal(ctx, "unlock", 380.0, |ui| {
-        ui.heading(format!("Unlock {}", describe(&form.paths)));
-        ui.add_space(2.0);
-        hint(ui, "It is decrypted back to what it was, here in this folder.");
+    let minutes = app.settings.relock_minutes;
+    modal(ctx, "unlock", 400.0, |ui| {
+        if form.permanent {
+            ui.heading(format!("Unlock {} permanently", describe(&form.paths)));
+            ui.add_space(2.0);
+            hint(
+                ui,
+                "It is decrypted back to what it was, here in this folder, and stays unlocked. To use it for a while instead, just open it.",
+            );
+        } else {
+            ui.heading(format!("Open {}", describe(&form.paths)));
+            ui.add_space(2.0);
+            hint(
+                ui,
+                &format!(
+                    "It opens in a private folder in memory, never on the disk. Changes you make are kept. \
+                     It locks itself again {minutes} min after you stop using it, and when Ferrox closes."
+                ),
+            );
+        }
         ui.add_space(10.0);
-        let field = pin_field(ui, "unlock-pin", &mut form.pin, "PIN");
-        if !field.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+        let field = ui.add_enabled_ui(!form.waiting, |ui| pin_field(ui, "unlock-pin", &mut form.pin, "PIN")).inner;
+        if !form.waiting && !field.has_focus() && !ui.memory(|m| m.focused().is_some()) {
             field.request_focus();
         }
+        if field.changed() {
+            form.error = None;
+        }
+        if form.waiting {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Checking the PIN…").small().weak());
+            });
+        } else if let Some(e) = &form.error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(e.as_str()).color(ui.visuals().error_fg_color).small());
+        }
         let checked = Pin::new(&form.pin);
-        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let (ok, cancel) = buttons(ui, "Unlock", checked.is_ok());
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, if form.permanent { "Unlock" } else { "Open" }, checked.is_ok() && !form.waiting);
         if (ok || enter)
+            && !form.waiting
             && let Ok(pin) = checked
         {
-            app.queue.push(Cmd::Job(JobSpec::Unlock { paths: form.paths.clone(), pin }));
-            return false;
+            if form.permanent {
+                app.queue.push(Cmd::Job(JobSpec::Unlock { paths: form.paths.clone(), pin }));
+                return false;
+            }
+            app.queue.push(Cmd::OpenLocked(form.paths[0].clone(), pin));
+            form.pin.clear();
+            form.waiting = true;
         }
         !cancel
     })
@@ -825,6 +870,13 @@ fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
                 ui.checkbox(&mut s.translucent, "Translucent window");
                 ui.checkbox(&mut s.desktop_font, "Use the desktop's font");
                 ui.checkbox(&mut s.system_titlebar, "Use the system title bar (after a restart)");
+            });
+            ui.end_row();
+            ui.label("Locked items");
+            ui.horizontal(|ui| {
+                ui.label("Lock again after");
+                ui.add(egui::DragValue::new(&mut s.relock_minutes).range(1..=120).suffix(" min"));
+                ui.label(RichText::new("unused").weak());
             });
             ui.end_row();
             ui.label("Terminal");

@@ -42,6 +42,8 @@ pub struct Settings {
     pub translucent: bool,
     /// Use the desktop's interface font instead of Ferrox's own (Inal Sans).
     pub desktop_font: bool,
+    /// Minutes an opened locked item may sit unused before it locks itself again.
+    pub relock_minutes: u32,
     pub ui_scale: f32,
     pub show_hidden: bool,
     pub sort: SortSpec,
@@ -68,6 +70,7 @@ impl Default for Settings {
             system_titlebar: false,
             translucent: true,
             desktop_font: false,
+            relock_minutes: 5,
             ui_scale: 1.0,
             show_hidden: false,
             sort: SortSpec::default(),

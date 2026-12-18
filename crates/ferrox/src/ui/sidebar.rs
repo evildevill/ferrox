@@ -48,14 +48,9 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
                 let name = b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| b.display().to_string());
                 let r = row(ui, &p, Glyph::Star, &name, Location::Dir(b.clone()), &current, None, &mut cmds);
                 r.on_hover_text(b.display().to_string()).context_menu(|ui| {
-                    if ui.button("Remove bookmark").clicked() {
-                        cmds.push(Cmd::ToggleBookmark(b.clone()));
-                        ui.close();
-                    }
-                    if ui.button("Open in new tab").clicked() {
-                        cmds.push(Cmd::OpenInNewTab(b.clone()));
-                        ui.close();
-                    }
+                    super::menus::frame(ui, 220.0);
+                    super::menus::command(ui, Some(Glyph::NewTab), "Open in new tab", Cmd::OpenInNewTab(b.clone()), &mut cmds);
+                    super::menus::command(ui, Some(Glyph::Delete), "Remove bookmark", Cmd::ToggleBookmark(b.clone()), &mut cmds);
                 });
             }
         }

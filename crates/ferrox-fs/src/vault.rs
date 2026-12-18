@@ -194,6 +194,7 @@ impl DeviceKey {
 
 // ── header and key ──────────────────────────────────────────────────────────────────────────
 
+#[derive(Clone, Copy)]
 struct Header {
     flags: u8,
     kdf: KdfParams,
@@ -470,50 +471,16 @@ fn lock_with(path: &Path, pin: &Pin, device: Option<&DeviceKey>, kdf: KdfParams,
     let meta = fs::symlink_metadata(path)?;
     check_lockable(path, &meta)?;
     let parent = path.parent().ok_or(VaultError::Refused("Can't lock this item"))?;
-    let name = path.file_name().ok_or(VaultError::Refused("Can't lock this item"))?;
-
     let header = Header::new(kdf, device)?;
     let cipher = derive(pin, &header, device)?;
-    let part = parent.join(format!(".ferrox-lock-{}.part", random_hex(6)?));
-    let result = (|| {
-        let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
-        let mut out = BufWriter::new(file);
-        out.write_all(&header.encode())?;
-        let mut sealer = Sealer::new(out, cipher.clone(), &header, ctl);
-        let packed = (|| {
-            let mut tar = tar::Builder::new(&mut sealer);
-            tar.follow_symlinks(false);
-            tar.mode(tar::HeaderMode::Complete);
-            if meta.is_dir() {
-                tar.append_dir_all(name, path)?
-            } else {
-                tar.append_path_with_name(path, name)?
-            }
-            tar.finish()
-        })();
-        if sealer.cancelled {
-            return Err(VaultError::Cancelled);
-        }
-        packed?;
-        let file = sealer.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        drop(file);
-        // Read it all back before anything is deleted.
-        verify(&part, &header, cipher, ctl)?;
-        Ok(())
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&part);
-        return Err(e);
-    }
-
+    let part = seal(path, parent, &header, &cipher, ctl)?;
     let dest = loop {
         let candidate = parent.join(format!("Locked-{}.{LOCKED_EXT}", random_hex(3)?));
         if fs::symlink_metadata(&candidate).is_err() {
             break candidate;
         }
     };
-    if let Err(e) = fs::rename(&part, &dest) {
+    if let Err(e) = crate::sys::rename_noreplace(&part, &dest) {
         let _ = fs::remove_file(&part);
         return Err(e.into());
     }
@@ -525,6 +492,48 @@ fn lock_with(path: &Path, pin: &Pin, device: Option<&DeviceKey>, kdf: KdfParams,
     }
     sync_dir(parent);
     Ok(dest)
+}
+
+/// Seals `source` under `header` and `cipher` into a new hidden `.part` file in `dir`, flushed to
+/// disk and read back in full. The caller renames it into place (or removes it).
+fn seal(source: &Path, dir: &Path, header: &Header, cipher: &Cipher, ctl: &Ctl) -> Result<PathBuf, VaultError> {
+    let meta = fs::symlink_metadata(source)?;
+    let name = source.file_name().ok_or(VaultError::Refused("Can't lock this item"))?;
+    let part = dir.join(format!(".ferrox-lock-{}.part", random_hex(6)?));
+    let result = (|| {
+        let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+        let mut out = BufWriter::new(file);
+        out.write_all(&header.encode())?;
+        let mut sealer = Sealer::new(out, cipher.clone(), header, ctl);
+        let packed = (|| {
+            let mut tar = tar::Builder::new(&mut sealer);
+            tar.follow_symlinks(false);
+            tar.mode(tar::HeaderMode::Complete);
+            if meta.is_dir() {
+                tar.append_dir_all(name, source)?
+            } else {
+                tar.append_path_with_name(source, name)?
+            }
+            tar.finish()
+        })();
+        if sealer.cancelled {
+            return Err(VaultError::Cancelled);
+        }
+        packed?;
+        let file = sealer.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
+        file.sync_all()?;
+        drop(file);
+        // Read it all back before anything is deleted or replaced.
+        verify(&part, header, cipher.clone(), ctl)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(part),
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
+    }
 }
 
 fn check_lockable(path: &Path, meta: &fs::Metadata) -> Result<(), VaultError> {
@@ -568,48 +577,253 @@ fn verify(part: &Path, header: &Header, cipher: Cipher, ctl: &Ctl) -> Result<(),
 /// deletes the locked file, and returns the restored item.
 pub fn unlock(locked: &Path, pin: &Pin, device: Option<&DeviceKey>, ctl: &Ctl) -> Result<PathBuf, VaultError> {
     let parent = locked.parent().ok_or(VaultError::NotLocked)?;
-    let mut input = BufReader::new(File::open(locked)?);
-    let mut head = [0u8; HEADER_LEN];
-    input.read_exact(&mut head).map_err(|_| VaultError::NotLocked)?;
-    let header = Header::decode(&head)?;
-    let cipher = derive(pin, &header, device_for(&header, device)?)?;
-    let mut opener = Opener::new(input, cipher, &header, ctl);
-    // The first segment shows a wrong PIN before anything is written to disk.
-    if let Err(e) = opener.next_segment() {
-        return Err(fault_error(opener.fault, e));
-    }
-
+    let (_, _, mut opener) = open_stream(locked, pin, device, ctl)?;
     let staging = parent.join(format!(".ferrox-unlock-{}", random_hex(6)?));
-    fs::DirBuilder::new().mode(0o700).create(&staging)?;
-    let result = (|| {
-        let unpacked = {
-            let mut archive = tar::Archive::new(&mut opener);
-            archive.set_preserve_permissions(true);
-            archive.set_preserve_mtime(true);
-            archive.set_overwrite(false);
-            archive.set_unpack_xattrs(false);
-            archive.unpack(&staging)
-        };
-        // tar stops at its end marker: authenticate the rest, up to the segment marked last.
-        if let Err(e) = unpacked.and_then(|()| opener.drain()) {
-            return Err(fault_error(opener.fault, e));
-        }
-        let mut items = fs::read_dir(&staging)?.collect::<io::Result<Vec<_>>>()?;
-        let item = match (items.pop(), items.is_empty()) {
-            (Some(item), true) => item,
-            _ => return Err(VaultError::Damaged),
-        };
-        let is_dir = item.file_type()?.is_dir();
-        let wanted = parent.join(item.file_name());
+    let result = unpack(&mut opener, &staging).and_then(|item| {
+        let is_dir = fs::symlink_metadata(&item)?.is_dir();
+        let wanted = parent.join(item.file_name().ok_or(VaultError::Damaged)?);
         let dest = if fs::symlink_metadata(&wanted).is_ok() { crate::jobs::free_name(&wanted, is_dir) } else { wanted };
-        fs::rename(item.path(), &dest)?;
+        fs::rename(&item, &dest)?;
         Ok(dest)
-    })();
+    });
     let _ = crate::jobs::remove_all(&staging);
     let dest = result?;
     fs::remove_file(locked)?;
     sync_dir(parent);
     Ok(dest)
+}
+
+/// Opens a locked file and checks the PIN on its first segment, before anything is written.
+fn open_stream<'a>(
+    locked: &Path,
+    pin: &Pin,
+    device: Option<&DeviceKey>,
+    ctl: &'a Ctl<'a>,
+) -> Result<(Header, Cipher, Opener<'a, BufReader<File>>), VaultError> {
+    let mut input = BufReader::new(File::open(locked)?);
+    let mut head = [0u8; HEADER_LEN];
+    input.read_exact(&mut head).map_err(|_| VaultError::NotLocked)?;
+    let header = Header::decode(&head)?;
+    let cipher = derive(pin, &header, device_for(&header, device)?)?;
+    let mut opener = Opener::new(input, cipher.clone(), &header, ctl);
+    if let Err(e) = opener.next_segment() {
+        return Err(fault_error(opener.fault, e));
+    }
+    Ok((header, cipher, opener))
+}
+
+/// Unpacks the stream into `staging` (made here, mode 700), authenticates it to its last segment,
+/// and returns the one item it held. On failure `staging` may hold a part: the caller removes it.
+fn unpack<R: Read>(opener: &mut Opener<R>, staging: &Path) -> Result<PathBuf, VaultError> {
+    fs::DirBuilder::new().mode(0o700).create(staging)?;
+    let unpacked = {
+        let mut archive = tar::Archive::new(&mut *opener);
+        archive.set_preserve_permissions(true);
+        archive.set_preserve_mtime(true);
+        archive.set_overwrite(false);
+        archive.set_unpack_xattrs(false);
+        archive.unpack(staging)
+    };
+    // tar stops at its end marker: authenticate the rest, up to the segment marked last.
+    if let Err(e) = unpacked.and_then(|()| opener.drain()) {
+        return Err(fault_error(opener.fault, e));
+    }
+    only_item(staging)
+}
+
+/// The one entry of a folder (a session or staging folder holds exactly one item).
+fn only_item(dir: &Path) -> Result<PathBuf, VaultError> {
+    let mut items = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    match (items.pop(), items.is_empty()) {
+        (Some(item), true) => Ok(item.path()),
+        _ => Err(VaultError::Damaged),
+    }
+}
+
+// ── open for a while ────────────────────────────────────────────────────────────────────────
+
+/// Where opened items live: `$XDG_RUNTIME_DIR/ferrox-unlocked`, a private folder in RAM (tmpfs),
+/// so what is decrypted there never reaches a disk and is gone at logout at the latest.
+pub fn sessions_root() -> Result<PathBuf, VaultError> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+    let Some(runtime) = runtime.filter(|p| crate::sys::is_ram_fs(p)) else {
+        return Err(VaultError::Refused("There is no private folder in memory to open it in ($XDG_RUNTIME_DIR); use Unlock permanently"));
+    };
+    let root = runtime.join("ferrox-unlocked");
+    fs::DirBuilder::new().mode(0o700).create(&root).or_else(|e| if e.kind() == io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) })?;
+    Ok(root)
+}
+
+/// Whether `path` lies inside an opened item (so it must not be copied to the disk behind the
+/// user's back: no thumbnails, no Trash).
+pub fn is_session_path(path: &Path) -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|r| path.starts_with(Path::new(&r).join("ferrox-unlocked")))
+}
+
+/// A locked item opened for a while. Its contents are decrypted into a private folder in RAM; the
+/// locked file stays as it was until [`Session::close`] seals the changes back into it and wipes
+/// the folder. The key is kept (in memory that is wiped on drop) so closing needs no PIN.
+pub struct Session {
+    pub locked: PathBuf,
+    root: PathBuf,
+    header: Header,
+    cipher: Cipher,
+    /// What the item looked like when opened; `None` when the session was found left over from
+    /// a Ferrox that ended without locking (changes unknown: it is sealed back in any case).
+    baseline: Option<u64>,
+    /// Opened by another Ferrox that is still running: that one locks it.
+    borrowed: bool,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session").field("locked", &self.locked).field("root", &self.root).finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Checks the PIN and decrypts the item into RAM. If an earlier Ferrox ended while it was
+    /// open, its folder (with any changes made since) is picked up again instead.
+    pub fn open(locked: &Path, pin: &Pin, device: Option<&DeviceKey>, ctl: &Ctl) -> Result<Self, VaultError> {
+        let base = sessions_root()?;
+        let (header, cipher, mut opener) = open_stream(locked, pin, device, ctl)?;
+        let id: String = header.salt[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let root = base.join(&id);
+        let owner = base.join(format!("{id}.pid"));
+        let mut session = Session { locked: locked.to_path_buf(), root, header, cipher, baseline: None, borrowed: false };
+        if session.root.exists() {
+            only_item(&session.root)?;
+            session.borrowed = fs::read_to_string(&owner)
+                .ok()
+                .and_then(|p| p.trim().parse::<u32>().ok())
+                .is_some_and(|pid| pid != std::process::id() && Path::new(&format!("/proc/{pid}")).exists());
+        } else {
+            let staging = base.join(format!(".{id}-{}", random_hex(4)?));
+            match unpack(&mut opener, &staging) {
+                Ok(item) => session.baseline = Some(fingerprint(&item)),
+                Err(e) => {
+                    let _ = crate::jobs::remove_all(&staging);
+                    return Err(e);
+                }
+            }
+            fs::rename(&staging, &session.root)?;
+        }
+        if !session.borrowed {
+            fs::write(&owner, std::process::id().to_string())?;
+        }
+        Ok(session)
+    }
+
+    /// The opened file or folder.
+    pub fn item(&self) -> Option<PathBuf> {
+        only_item(&self.root).ok()
+    }
+
+    /// The private folder that holds [`Session::item`].
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Seals the item back into the locked file if it changed, then wipes it from memory. On
+    /// failure the session is handed back untouched, so nothing is lost.
+    pub fn close(self, ctl: &Ctl) -> Result<(), Box<(Self, VaultError)>> {
+        if self.borrowed {
+            return Ok(());
+        }
+        let Some(item) = self.item() else {
+            // Already closed (by another Ferrox) or emptied: the locked file stays as it was.
+            self.wipe();
+            return Ok(());
+        };
+        if self.baseline != Some(fingerprint(&item))
+            && let Err(e) = self.write_back(&item, ctl)
+        {
+            return Err(Box::new((self, e)));
+        }
+        self.wipe();
+        Ok(())
+    }
+
+    fn write_back(&self, item: &Path, ctl: &Ctl) -> Result<(), VaultError> {
+        let parent = self.locked.parent().ok_or(VaultError::NotLocked)?;
+        let mut header = Header { nonce: [0; NONCE_LEN], ..self.header };
+        random(&mut header.nonce)?;
+        let part = seal(item, parent, &header, &self.cipher, ctl)?;
+        if let Err(e) = fs::rename(&part, &self.locked) {
+            let _ = fs::remove_file(&part);
+            return Err(e.into());
+        }
+        sync_dir(parent);
+        Ok(())
+    }
+
+    fn wipe(&self) {
+        let _ = crate::jobs::remove_all(&self.root);
+        if let Some(base) = self.root.parent()
+            && let Some(id) = self.root.file_name()
+        {
+            let _ = fs::remove_file(base.join(format!("{}.pid", id.to_string_lossy())));
+        }
+    }
+}
+
+/// A digest of a tree's names, sizes, times and modes, to tell whether it changed.
+fn fingerprint(item: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut entries = Vec::new();
+    let mut stack = vec![item.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        entries.push((p.strip_prefix(item).map(Path::to_path_buf).unwrap_or_default(), m.len(), m.mtime(), m.mtime_nsec(), m.mode()));
+        if m.is_dir()
+            && let Ok(rd) = fs::read_dir(&p)
+        {
+            stack.extend(rd.flatten().map(|e| e.path()));
+        }
+    }
+    entries.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut h);
+    h.finish()
+}
+
+/// For each of `roots`, whether another program has a file inside it open, or was started with a
+/// path inside it (an editor that keeps no file open still names it on its command line).
+pub fn in_use(roots: &[PathBuf]) -> Vec<bool> {
+    let mut used = vec![false; roots.len()];
+    let me = std::process::id().to_string();
+    let Ok(procs) = fs::read_dir("/proc") else { return used };
+    for p in procs.flatten() {
+        let name = p.file_name();
+        let pid = name.to_string_lossy();
+        if !pid.bytes().all(|b| b.is_ascii_digit()) || pid == me {
+            continue;
+        }
+        let mut mark = |path: &Path| {
+            for (i, r) in roots.iter().enumerate() {
+                if path.starts_with(r) {
+                    used[i] = true;
+                }
+            }
+        };
+        if let Ok(fds) = fs::read_dir(p.path().join("fd")) {
+            for fd in fds.flatten() {
+                if let Ok(target) = fs::read_link(fd.path()) {
+                    mark(&target);
+                }
+            }
+        }
+        if let Ok(cmdline) = fs::read(p.path().join("cmdline")) {
+            for arg in cmdline.split(|b| *b == 0).filter(|a| a.first() == Some(&b'/')) {
+                use std::os::unix::ffi::OsStrExt;
+                mark(Path::new(std::ffi::OsStr::from_bytes(arg)));
+            }
+        }
+        if used.iter().all(|u| *u) {
+            break;
+        }
+    }
+    used
 }
 
 fn fault_error(fault: Option<Fault>, e: io::Error) -> VaultError {
@@ -843,6 +1057,133 @@ mod tests {
         let junk = t.path().join("junk.ferrox-lock2");
         fs::write(&junk, vec![0u8; 200]).unwrap();
         assert!(matches!(unlock(&junk, &pin("482915"), None, &Job::new().ctl()), Err(VaultError::NotLocked)));
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    const FAST: KdfParams = KdfParams { memory_kib: 64, passes: 1, lanes: 1 };
+
+    fn ctl_parts() -> (AtomicBool, AtomicU64) {
+        (AtomicBool::new(false), AtomicU64::new(0))
+    }
+
+    /// Sessions need a RAM folder; without one (some CI runners) there is nothing to test.
+    fn ram() -> bool {
+        let ok = sessions_root().is_ok();
+        if !ok {
+            eprintln!("no tmpfs $XDG_RUNTIME_DIR: session tests skipped");
+        }
+        ok
+    }
+
+    fn locked_folder(t: &TempDir) -> PathBuf {
+        let d = t.path().join("Private");
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("diary.txt"), "day one").unwrap();
+        let (c, p) = ctl_parts();
+        lock_with(&d, &Pin::new("482915").unwrap(), None, FAST, &Ctl { cancel: &c, progress: &p }).unwrap()
+    }
+
+    #[test]
+    fn changes_are_sealed_back_and_ram_is_wiped() {
+        if !ram() {
+            return;
+        }
+        let t = TempDir::new("session-edit");
+        let locked = locked_folder(&t);
+        let (c, p) = ctl_parts();
+        let ctl = Ctl { cancel: &c, progress: &p };
+        let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        let item = s.item().unwrap();
+        assert!(crate::sys::is_ram_fs(&item), "decrypted into RAM");
+        assert!(is_session_path(&item));
+        assert_eq!(item.file_name().unwrap(), "Private");
+        assert!(locked.exists(), "the locked file stays while open");
+        fs::write(item.join("diary.txt"), "day two").unwrap();
+        fs::write(item.join("new.txt"), "added").unwrap();
+        let root = s.root().to_path_buf();
+        s.close(&ctl).unwrap();
+        assert!(!root.exists(), "wiped from memory");
+
+        let back = unlock(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        assert_eq!(fs::read_to_string(back.join("diary.txt")).unwrap(), "day two");
+        assert_eq!(fs::read_to_string(back.join("new.txt")).unwrap(), "added");
+    }
+
+    #[test]
+    fn unchanged_items_are_not_rewritten() {
+        if !ram() {
+            return;
+        }
+        let t = TempDir::new("session-same");
+        let locked = locked_folder(&t);
+        let before = fs::read(&locked).unwrap();
+        let (c, p) = ctl_parts();
+        let ctl = Ctl { cancel: &c, progress: &p };
+        let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        s.close(&ctl).unwrap();
+        assert_eq!(fs::read(&locked).unwrap(), before);
+    }
+
+    #[test]
+    fn wrong_pin_opens_nothing() {
+        if !ram() {
+            return;
+        }
+        let t = TempDir::new("session-wrong");
+        let locked = locked_folder(&t);
+        let (c, p) = ctl_parts();
+        let ctl = Ctl { cancel: &c, progress: &p };
+        let err = Session::open(&locked, &Pin::new("111112").unwrap(), None, &ctl).unwrap_err();
+        assert!(matches!(err, VaultError::WrongPin));
+    }
+
+    #[test]
+    fn a_session_left_open_is_picked_up_again() {
+        if !ram() {
+            return;
+        }
+        let t = TempDir::new("session-resume");
+        let locked = locked_folder(&t);
+        let (c, p) = ctl_parts();
+        let ctl = Ctl { cancel: &c, progress: &p };
+        let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        fs::write(s.item().unwrap().join("diary.txt"), "written before a crash").unwrap();
+        drop(s); // as if Ferrox had ended without locking
+
+        // Opening again needs the PIN, and finds the changes.
+        assert!(Session::open(&locked, &Pin::new("111112").unwrap(), None, &ctl).is_err());
+        let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        assert_eq!(fs::read_to_string(s.item().unwrap().join("diary.txt")).unwrap(), "written before a crash");
+        s.close(&ctl).unwrap();
+        let back = unlock(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        assert_eq!(fs::read_to_string(back.join("diary.txt")).unwrap(), "written before a crash");
+    }
+
+    #[test]
+    fn files_open_in_other_programs_count_as_in_use() {
+        if !ram() {
+            return;
+        }
+        let t = TempDir::new("session-busy");
+        let f = t.path().join("notes.txt");
+        fs::write(&f, "x").unwrap();
+        let (c, p) = ctl_parts();
+        let ctl = Ctl { cancel: &c, progress: &p };
+        let locked = lock_with(&f, &Pin::new("482915").unwrap(), None, FAST, &ctl).unwrap();
+        let s = Session::open(&locked, &Pin::new("482915").unwrap(), None, &ctl).unwrap();
+        let roots = [s.root().to_path_buf()];
+        assert_eq!(in_use(&roots), [false]);
+        let mut child = std::process::Command::new("tail").arg("-f").arg(s.item().unwrap()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(in_use(&roots), [true]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        s.close(&ctl).unwrap();
     }
 }
 

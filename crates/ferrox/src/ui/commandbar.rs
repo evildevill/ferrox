@@ -17,6 +17,9 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
     let has_sel = !pane.selected.is_empty();
     let has_clip = app.clipboard.is_some();
     let all_locked = has_sel && pane.selected.iter().all(|p| ferrox_fs::vault::is_locked(p));
+    // Inside an opened locked item: offer to lock it again now, and say when it will by itself.
+    let after = std::time::Duration::from_secs(u64::from(app.settings.relock_minutes.max(1)) * 60);
+    let opened = pane.dir().and_then(|d| Some((app.opened.containing(d)?.0.to_path_buf(), app.opened.locks_in(d, after)?)));
     let mut q = Vec::new();
 
     ui.horizontal(|ui| {
@@ -35,6 +38,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
         } else {
             let new = labeled(ui, &p, Glyph::NewItem, "New", true, true);
             egui::Popup::menu(&new).width(220.0).show(|ui| {
+                menus::frame(ui, 220.0);
                 menus::action(ui, Action::NewFolder, &mut q);
                 menus::action(ui, Action::NewFile, &mut q);
             });
@@ -53,20 +57,33 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             }
             run(ui, &mut q, Glyph::Terminal, Action::OpenTerminal, true);
         }
+        if let Some((locked, left)) = &opened {
+            separator(ui, &p);
+            let r = labeled(ui, &p, Glyph::Lock, "Lock now", false, true);
+            let mins = left.as_secs().div_ceil(60);
+            if r.on_hover_text(format!(
+                "This item is unlocked in memory. It locks itself again once unused for {mins} min, and when Ferrox closes."
+            ))
+            .clicked()
+            {
+                q.push(Cmd::LockNow(locked.clone()));
+            }
+        }
         let more = icon_button(ui, Glyph::More, "More", true);
         egui::Popup::menu(&more).width(250.0).show(|ui| {
+            menus::frame(ui, 250.0);
             for a in [Action::SelectAll, Action::InvertSelection] {
                 menus::action(ui, a, &mut q);
             }
-            ui.separator();
+            menus::separator(ui);
             for a in [Action::CopyPath, Action::Duplicate, Action::Bookmark] {
                 menus::action(ui, a, &mut q);
             }
-            ui.separator();
+            menus::separator(ui);
             for a in [Action::Undo, Action::Redo] {
                 menus::action(ui, a, &mut q);
             }
-            ui.separator();
+            menus::separator(ui);
             for a in [Action::NewWindow, Action::CommandPalette, Action::Settings] {
                 menus::action(ui, a, &mut q);
             }
@@ -85,12 +102,13 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             let glyph = if s.view == ViewMode::Grid { Glyph::ViewGrid } else { Glyph::ViewList };
             let view = labeled(ui, &p, glyph, "", true, true).on_hover_text("View");
             egui::Popup::menu(&view).width(230.0).show(|ui| {
-                check(ui, &mut q, "Details", s.view == ViewMode::Details, Action::ViewDetails);
-                check(ui, &mut q, "Grid", s.view == ViewMode::Grid, Action::ViewGrid);
-                ui.separator();
-                check(ui, &mut q, "Hidden files", s.show_hidden, Action::ToggleHidden);
-                check(ui, &mut q, "Sidebar", s.show_sidebar, Action::ToggleSidebar);
-                ui.separator();
+                menus::frame(ui, 230.0);
+                menus::toggle(ui, "Details", s.view == ViewMode::Details, Action::ViewDetails, &mut q);
+                menus::toggle(ui, "Grid", s.view == ViewMode::Grid, Action::ViewGrid, &mut q);
+                menus::separator(ui);
+                menus::toggle(ui, "Hidden files", s.show_hidden, Action::ToggleHidden, &mut q);
+                menus::toggle(ui, "Sidebar", s.show_sidebar, Action::ToggleSidebar, &mut q);
+                menus::separator(ui);
                 menus::action(ui, Action::ZoomIn, &mut q);
                 menus::action(ui, Action::ZoomOut, &mut q);
             });
@@ -102,31 +120,22 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
 }
 
 fn sort_menu(ui: &mut egui::Ui, sort: SortSpec, q: &mut Vec<Cmd>) {
+    menus::frame(ui, 210.0);
+    let mut pick = |ui: &mut egui::Ui, label: &str, on: bool, to: SortSpec| {
+        if menus::item(ui, None, label, "", true, on).clicked() {
+            q.push(Cmd::SetSort(to));
+            ui.close();
+        }
+    };
     for (key, label) in [(SortKey::Name, "Name"), (SortKey::Modified, "Date modified"), (SortKey::Kind, "Type"), (SortKey::Size, "Size")] {
-        if ui.add(egui::Button::selectable(sort.key == key, label)).clicked() {
-            q.push(Cmd::SetSort(SortSpec { key, ..sort }));
-            ui.close();
-        }
+        pick(ui, label, sort.key == key, SortSpec { key, ..sort });
     }
-    ui.separator();
-    for (desc, label) in [(false, "Ascending"), (true, "Descending")] {
-        if ui.add(egui::Button::selectable(sort.descending == desc, label)).clicked() {
-            q.push(Cmd::SetSort(SortSpec { descending: desc, ..sort }));
-            ui.close();
-        }
+    menus::separator(ui);
+    for (descending, label) in [(false, "Ascending"), (true, "Descending")] {
+        pick(ui, label, sort.descending == descending, SortSpec { descending, ..sort });
     }
-    ui.separator();
-    if ui.add(egui::Button::selectable(sort.folders_first, "Folders first")).clicked() {
-        q.push(Cmd::SetSort(SortSpec { folders_first: !sort.folders_first, ..sort }));
-        ui.close();
-    }
-}
-
-fn check(ui: &mut egui::Ui, q: &mut Vec<Cmd>, label: &str, on: bool, a: Action) {
-    if ui.add(egui::Button::selectable(on, label).shortcut_text(a.shortcut_text())).clicked() {
-        q.push(Cmd::Run(a));
-        ui.close();
-    }
+    menus::separator(ui);
+    pick(ui, "Folders first", sort.folders_first, SortSpec { folders_first: !sort.folders_first, ..sort });
 }
 
 fn run(ui: &mut egui::Ui, q: &mut Vec<Cmd>, glyph: Glyph, a: Action, enabled: bool) {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Open locked items for a while**: opening a locked file or folder asks for the PIN and decrypts it into
+  memory only (tmpfs); changes are kept, and it locks itself again once unused for 5 minutes (Settings →
+  Locked items), with *Lock now*, and when Ferrox closes. *Unlock permanently…* stays for turning it back.
+- **Live search**: results narrow as you type and all subfolders are searched once typing pauses.
+- **macOS-style window buttons** (close, minimise, zoom) at the top left of the title bar.
+- **Menus with room**: every menu row has its icon, the label and the dimmed shortcut lined up, with even
+  spacing and rounded highlights.
+- **App icon**: a new icon, set on the window; when Ferrox isn't installed it adds its own launcher entry
+  for the user, so the dock shows the icon instead of a gear.
+- **Faster when idle**: Ferrox redrew its window continuously (the title was re-sent every frame), using
+  about 40% of a CPU core doing nothing; now it is about 1%.
+- Fixed: the saved tabs could hold a path inside an opened locked item.
 - **Lock with a PIN** (`Ctrl+Shift+L`, `Ctrl+Shift+U` or open to unlock): any file or folder is sealed under a
   6–8 digit PIN into one `Locked-xxxxxx.ferrox-lock` file; its name and contents can't be read from a
   terminal. Argon2id (512 MiB, 2 passes) and XChaCha20-Poly1305 in the STREAM construction; "Lock to this

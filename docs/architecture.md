@@ -43,7 +43,7 @@ nothing in `fs` knows about the window.
 | `thumbs` | thumbnails, sharing the freedesktop cache (`~/.cache/thumbnails`) with other file managers |
 | `desktop` | the desktop's dark/light preference and accent colour (GNOME settings), read in the background |
 | `props` | recursive folder size, owner names, permission changes |
-| `vault` | locking: Argon2id key, XChaCha20-Poly1305 STREAM over a tar of the item, verify-then-delete, the optional device key |
+| `vault` | locking: Argon2id key, XChaCha20-Poly1305 STREAM over a tar of the item, verify-then-delete, the optional device key; `Session`, an item opened for a while in RAM and sealed back; `in_use` (other programs' open files, from `/proc`) |
 
 ### ferrox (the app)
 | Module | Holds |
@@ -53,10 +53,14 @@ nothing in `fs` knows about the window.
 | `tab` | one or two panes |
 | `actions` | the `Action` enum: label, shortcut, and `run` — shared by keys, menus and the palette |
 | `worker` | background pools: listing, thumbnails, one-shot tasks; results come back over channels |
+| `opened` | locked items opened for a while: opening off the UI thread, deciding when each is unused, locking again |
+| `integrate` | the window icon, and a launcher entry for the user when Ferrox isn't installed (so the dock shows the icon) |
+| `shot` | scripted screenshots and input playback (`FERROX_SCREENSHOT*`), for docs and visual checks |
 | `ui/mod` | the layout: title bar, address row, sidebar, and the card holding command bar, panes, preview and status |
 | `ui/theme` | the palette (dark and light, Fluent-style values), the desktop's font in two weights, widget styling, the selection pill |
-| `ui/window` | Ferrox's own window frame: rounded background, edge resizing, dragging, minimise/maximise/close |
-| `ui/icons` | file icons and interface glyphs, painted as vector strokes (no icon theme or icon font needed) |
+| `ui/window` | Ferrox's own window frame: rounded background, edge resizing, dragging, macOS-style close/minimise/zoom buttons |
+| `ui/icons` | file icons and interface glyphs: bundled Lucide SVGs rendered by resvg into cached textures, tinted when drawn |
+| `ui/menus` | the context menus, and the one menu row (`item`, `separator`) every menu and popup is drawn with |
 | `ui/tabs`, `toolbar`, `commandbar`, `sidebar`, `files`, `preview`, `status`, `menus`, `dialogs` | one part of the window each |
 
 ### The look
@@ -117,6 +121,21 @@ place under its own name (or "name (2)") and deletes the locked file. Headers as
 are refused before allocating. The PIN lives in zeroized buffers; egui's undo history of the PIN fields is
 dropped every frame. Locking `/`, the home folder, a mount point or the folder holding the device key is
 refused.
+
+**Opening for a while** (`vault::Session`, driven by `opened`): the PIN is checked on the first segment, then
+the item is unpacked into `$XDG_RUNTIME_DIR/ferrox-unlocked/<salt prefix>/` (refused unless that is tmpfs or
+ramfs), with a `<id>.pid` file naming the Ferrox that owns it. The session keeps the derived cipher and header
+in memory, so locking again needs no PIN. A fingerprint (names, sizes, times, modes) taken when opened tells
+whether anything changed: if not, the locked file is left byte-for-byte as it was; if so, the item is sealed
+with the same key and a fresh stream nonce into a `.part` file, verified, and renamed over the locked file.
+Then the RAM folder is wiped. A session found left over (Ferrox killed) is picked up again after the PIN and
+always sealed back; one owned by another running Ferrox is left to it.
+
+`opened` locks an item again once it has been unused for `relock_minutes`: no pane shows a folder inside
+it, no other process has a file inside it open or named on its command line (`/proc/*/fd`, `/proc/*/cmdline`,
+scanned every 5 s on a worker thread), and nothing in it changed. Closing the window locks everything,
+waiting for locks already under way. What is inside is never sent to the disk by Ferrox: Trash becomes
+delete, thumbnails aren't cached, bookmarks are refused, and saved tabs point at the locked file's folder.
 
 ## Design rules
 1. **One source of truth per concept.** Shortcuts, menu items and palette entries all come from `Action`.
