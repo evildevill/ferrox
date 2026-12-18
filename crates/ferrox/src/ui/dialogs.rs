@@ -697,6 +697,12 @@ fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
                 ui.checkbox(&mut s.single_click_open, "Open items with a single click");
                 ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Trash");
                 ui.checkbox(&mut s.restore_session, "Reopen my tabs at start");
+            });
+            ui.end_row();
+            ui.label("Window");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut s.translucent, "Translucent window");
+                ui.checkbox(&mut s.desktop_font, "Use the desktop's font");
                 ui.checkbox(&mut s.system_titlebar, "Use the system title bar (after a restart)");
             });
             ui.end_row();

@@ -106,6 +106,7 @@ pub struct FerroxApp {
     pub desktop: DesktopLook,
     /// Whether we draw the window frame; fixed when the window opens.
     pub own_frame: bool,
+    fonts_from_desktop: bool,
     desktop_rx: Option<Receiver<DesktopLook>>,
     watcher: Option<DirWatcher>,
     watch_rx: Receiver<PathBuf>,
@@ -123,7 +124,7 @@ impl FerroxApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>, settings: Settings) -> Self {
         let ctx = cc.egui_ctx.clone();
         let settings_path = Settings::default_path();
-        ui::theme::install_fonts(&ctx);
+        ui::theme::install_fonts(&ctx, settings.desktop_font);
         ui::theme::apply(&ctx, &settings, &DesktopLook::default());
 
         let mut tabs = Vec::new();
@@ -153,6 +154,7 @@ impl FerroxApp {
         let screenshot = std::env::var_os("FERROX_SCREENSHOT").map(|p| (PathBuf::from(p), 0));
 
         let own_frame = !settings.system_titlebar;
+        let fonts_from_desktop = settings.desktop_font;
         FerroxApp {
             settings,
             settings_path,
@@ -170,6 +172,7 @@ impl FerroxApp {
             preview: Preview::default(),
             desktop: DesktopLook::default(),
             own_frame,
+            fonts_from_desktop,
             desktop_rx,
             watcher,
             watch_rx,
@@ -486,6 +489,10 @@ impl FerroxApp {
                 self.save_settings();
             }
             Cmd::SettingsChanged => {
+                if self.fonts_from_desktop != self.settings.desktop_font {
+                    self.fonts_from_desktop = self.settings.desktop_font;
+                    ui::theme::install_fonts(ctx, self.fonts_from_desktop);
+                }
                 ui::theme::apply(ctx, &self.settings, &self.desktop);
                 self.resort();
                 self.save_settings();

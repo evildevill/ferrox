@@ -143,7 +143,9 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
         for row in range {
             let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click_and_drag());
             let entry = pane.entry(row).clone();
-            item_background(ui, rect.shrink2(vec2(0.0, 1.0)), &resp, pane, &entry, v, p);
+            let selected = |r: usize| r < n && pane.selected.contains(&pane.entry(r).path);
+            let joins = theme::Joins { up: row > 0 && selected(row - 1), down: selected(row + 1) };
+            item_background(ui, rect, joins, &resp, pane, &entry, v, p);
             let dim = is_cut(v, &entry);
             let painter = ui.painter_at(rect);
 
@@ -264,7 +266,7 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                 let rect = Rect::from_min_size(pos2(line.min.x + pad + c as f32 * tile_w, line.min.y), vec2(tile_w, tile_h)).shrink(4.0);
                 let resp = ui.interact(rect, egui::Id::unique(("tile", pane.id, row)), Sense::click_and_drag());
                 let entry = pane.entry(row).clone();
-                item_background(ui, rect, &resp, pane, &entry, v, p);
+                item_background(ui, rect, theme::Joins::default(), &resp, pane, &entry, v, p);
                 let painter = ui.painter_at(rect);
                 let icon_rect = Rect::from_min_size(pos2(rect.center().x - g / 2.0, rect.min.y + 10.0), vec2(g, g));
                 let thumb = (entry.file_kind == FileKind::Image && FileKind::is_decodable_image(&entry.extension()))
@@ -294,7 +296,17 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
 // ── shared row behaviour ────────────────────────────────────────────────────────────────────
 
 /// Hover, selection (fill and accent pill), keyboard cursor and drop target, for rows and tiles.
-fn item_background(ui: &egui::Ui, rect: Rect, resp: &egui::Response, pane: &Pane, entry: &Entry, v: &ViewCtx, p: &Palette) {
+#[allow(clippy::too_many_arguments)]
+fn item_background(
+    ui: &egui::Ui,
+    rect: Rect,
+    joins: theme::Joins,
+    resp: &egui::Response,
+    pane: &Pane,
+    entry: &Entry,
+    v: &ViewCtx,
+    p: &Palette,
+) {
     let selected = pane.selected.contains(&entry.path);
     let drop_here = entry.is_dir() && resp.dnd_hover_payload::<DragPaths>().is_some_and(|d| !d.0.contains(&entry.path));
     let tile = v.settings.view == ViewMode::Grid;
@@ -302,10 +314,11 @@ fn item_background(ui: &egui::Ui, rect: Rect, resp: &egui::Response, pane: &Pane
         if tile {
             ui.painter().rect(rect, theme::RADIUS_SM, p.selection, Stroke::new(1.0, p.border), StrokeKind::Inside);
         } else {
-            theme::paint_selection(ui.painter(), rect, p, v.active);
+            theme::paint_selection(ui.painter(), rect, p, v.active, joins);
         }
     } else if resp.hovered() || drop_here {
-        ui.painter().rect_filled(rect, if tile { theme::RADIUS_SM } else { 4 }, p.hover);
+        let r = if tile { rect } else { rect.shrink2(vec2(0.0, 1.0)) };
+        ui.painter().rect_filled(r, if tile { theme::RADIUS_SM } else { 4 }, p.hover);
     }
     if drop_here {
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);

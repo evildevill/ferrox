@@ -17,16 +17,22 @@ pub fn size(bytes: u64) -> String {
     if v < 10.0 { format!("{v:.1} {}", UNITS[unit]) } else { format!("{v:.0} {}", UNITS[unit]) }
 }
 
-/// Dates as file managers show them: time today, "Yesterday", the date otherwise.
+/// Dates as rustyfiles shows them: how long ago for the last week ("Just now", "5 min ago",
+/// "3 h ago", "2 d ago"), the date and time before that.
 pub fn date(ms: i64) -> String {
+    date_at(ms, Local::now())
+}
+
+fn date_at(ms: i64, now: DateTime<Local>) -> String {
     let Some(t) = local(ms) else { return String::new() };
-    let now = Local::now();
-    let days = now.date_naive().signed_duration_since(t.date_naive()).num_days();
-    match days {
-        0 => format!("Today, {}", t.format("%H:%M")),
-        1 => format!("Yesterday, {}", t.format("%H:%M")),
-        _ if t.format("%Y").to_string() == now.format("%Y").to_string() => t.format("%d %b %H:%M").to_string(),
-        _ => t.format("%d %b %Y").to_string(),
+    let secs = now.signed_duration_since(t).num_seconds();
+    match secs {
+        // (a little ahead counts as now: clocks of mounted shares drift)
+        -120..60 => "Just now".into(),
+        60..3_600 => format!("{} min ago", secs / 60),
+        3_600..86_400 => format!("{} h ago", secs / 3_600),
+        86_400..604_800 => format!("{} d ago", secs / 86_400),
+        _ => t.format("%d.%m.%Y %H:%M").to_string(),
     }
 }
 
@@ -82,8 +88,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_date_is_blank() {
+    fn dates_read_as_time_ago() {
         assert_eq!(date(0), "");
+        let now = Local::now();
+        let ago = |secs: i64| date_at(now.timestamp_millis() - secs * 1000, now);
+        assert_eq!(ago(5), "Just now");
+        assert_eq!(ago(-30), "Just now");
+        assert_eq!(ago(5 * 60), "5 min ago");
+        assert_eq!(ago(3 * 3600 + 59), "3 h ago");
+        assert_eq!(ago(2 * 86_400), "2 d ago");
+        assert!(ago(30 * 86_400).contains('.'));
         assert_eq!(date_full(0), "Unknown");
     }
 }

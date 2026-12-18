@@ -38,6 +38,10 @@ pub struct Settings {
     pub system_accent: bool,
     /// Let the window manager draw the title bar instead of Ferrox's own (tabs then sit below it).
     pub system_titlebar: bool,
+    /// A see-through window that lets the desktop show faintly (blurred where the compositor blurs).
+    pub translucent: bool,
+    /// Use the desktop's interface font instead of Ferrox's own (Inal Sans).
+    pub desktop_font: bool,
     pub ui_scale: f32,
     pub show_hidden: bool,
     pub sort: SortSpec,
@@ -62,6 +66,8 @@ impl Default for Settings {
             accent: [0xF0, 0x6A, 0x2A], // a rusty orange
             system_accent: true,
             system_titlebar: false,
+            translucent: true,
+            desktop_font: false,
             ui_scale: 1.0,
             show_hidden: false,
             sort: SortSpec::default(),

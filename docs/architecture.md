@@ -59,12 +59,18 @@ nothing in `fs` knows about the window.
 
 ### The look
 
-Modelled on rustyfiles' Fluent design: a quiet shell (title bar, address row, sidebar) around a rounded
-card that holds the files. Selection is a neutral fill with a 3 px accent pill; hover is a faint fill;
-rows are 30 px. The accent and dark/light mode follow the desktop (GNOME's `accent-color` and
-`color-scheme`) unless Settings says otherwise. Text uses the desktop's own font, found among the usual
-paths (Inter, Adwaita Sans, Ubuntu Sans, Cantarell, Noto Sans) in a regular and a semibold weight; without
-one, egui's bundled font is used. Every colour comes from `theme::Palette`: no part picks its own.
+Modelled on rustyfiles' Fluent design as it draws on Linux: a see-through window whose shell (title bar,
+address row, sidebar) is tinted 84 % opaque, so the desktop shows faintly as Mica shows the wallpaper,
+around a darker translucent layer that holds the files. What is chosen in a strip (the open tab, the
+current place) is a raised "lens" pill; selected rows are a neutral fill with a 3 px accent pill, and a run
+of them joins into one block; hover is a faint fill; rows are 30 px. The accent and dark/light mode
+follow the desktop (GNOME's `accent-color` and `color-scheme`) unless Settings says otherwise. Every
+colour comes from `theme::Palette`: no part picks its own.
+
+Icons are Lucide's SVGs (`crates/ferrox/assets/icons`, ISC), rendered by resvg once per glyph, style and
+pixel size into a white texture that is tinted when drawn; strokes thin out above 32 px so big icons stay
+light. Text is Inal Sans (`assets/fonts`, OFL), or with "Use the desktop's font" the system's own variable
+font (Inter, Adwaita Sans, Ubuntu Sans, Cantarell) or Noto Sans.
 
 ## Threading: the window never waits
 

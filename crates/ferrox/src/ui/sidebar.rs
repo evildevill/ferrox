@@ -107,17 +107,12 @@ fn heading(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 fn paint_row(ui: &egui::Ui, p: &Palette, rect: Rect, icon: Glyph, name: &str, selected: bool, hovered: bool) {
     if selected {
-        theme::paint_selection(ui.painter(), rect, p, true);
+        theme::paint_lens(ui.painter(), rect, p, theme::RADIUS_SM);
     } else if hovered {
-        ui.painter().rect_filled(rect, 4.0, p.hover);
+        ui.painter().rect_filled(rect, theme::RADIUS_SM, p.hover);
     }
     let y = rect.min.y + ROW_H / 2.0;
-    paint_glyph(
-        ui.painter(),
-        Rect::from_center_size(pos2(rect.min.x + 20.0, y), vec2(16.0, 16.0)),
-        icon,
-        if selected { p.accent } else { p.text2 },
-    );
+    paint_glyph(ui.painter(), Rect::from_center_size(pos2(rect.min.x + 20.0, y), vec2(16.0, 16.0)), icon, p.accent);
     let galley = {
         let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), theme::body(theme::BODY), p.text);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 48.0).max(1.0));

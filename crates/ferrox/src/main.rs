@@ -47,7 +47,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Ferrox")
             .with_decorations(!own_frame)
-            .with_transparent(own_frame)
+            // See-through, so the window can be translucent and have round corners.
+            .with_transparent(true)
             .with_app_id("io.github.ferrox.Ferrox")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([560.0, 360.0])

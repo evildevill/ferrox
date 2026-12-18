@@ -5,12 +5,18 @@
 - New look, modelled on rustyfiles' Fluent design: Ferrox draws its own title bar with the tabs and
   window buttons, the files sit on a rounded card with a command bar (New, cut, copy, paste, rename,
   delete, properties, terminal, sort, view, panes), and the breadcrumb and search sit in rounded fields.
-- Follows the desktop: its dark/light style, its accent colour and its interface font.
-- Selection is a soft fill with an accent pill; folders are drawn in warm yellow; empty folders and
-  failed searches explain themselves.
+- Follows the desktop: its dark/light style and its accent colour.
+- A translucent window (the desktop shows faintly through it, blurred where the compositor blurs), a
+  darker layer under the files, and raised "lens" pills for the open tab and the current place.
+- Icons are Lucide's outline symbols (bundled, rendered by resvg): files in a colour per kind, folders
+  solid in the accent colour, sidebar places in the accent.
+- Text is set in Inal Sans (bundled); "Use the desktop's font" switches to the system's own.
+- Selection is a soft fill with an accent pill, and a run of selected rows reads as one block; empty
+  folders and failed searches explain themselves.
 - The preview pane shows a large preview with the file's type, size, date and location.
-- Dates read "Today, 12:03" and "Yesterday, 09:10".
-- Settings: "Follow the desktop's accent", "Use the system title bar".
+- Dates read "Just now", "5 min ago", "3 h ago", "2 d ago", then "08.11.2026 12:41".
+- Settings: "Follow the desktop's accent", "Translucent window", "Use the desktop's font", "Use the
+  system title bar".
 - Fixed: in dual pane, the column headers of both panes shared their ids, so a click could act on the
   wrong pane.
 

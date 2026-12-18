@@ -123,4 +123,6 @@ crates/ferrox-fs     the Linux layer: listing, inotify, Trash, transfers, apps/M
 crates/ferrox        the egui application
 ```
 
-MIT licensed.
+MIT licensed. Bundled assets keep their own licences: the icons are [Lucide](https://lucide.dev) (ISC,
+`crates/ferrox/assets/icons/LICENSE`) and the font is Inal Sans, Cal Sans UI as prepared by rustyfiles
+(SIL OFL 1.1, `crates/ferrox/assets/fonts/InalSans-OFL.txt`).

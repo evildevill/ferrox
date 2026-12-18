@@ -2,7 +2,7 @@
 //! area and window buttons. Middle-click closes a tab; a drop on a tab moves (Ctrl: copies) into
 //! its folder.
 
-use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
@@ -30,7 +30,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui, own_frame: bool) {
         for i in 0..app.tabs.len() {
             tab(app, ui, &p, i, width, closable);
         }
-        if icon_button(ui, Glyph::Plus, "New tab (Ctrl+T)", true).clicked() {
+        if new_tab_button(ui, &p).clicked() {
             app.queue.push(Cmd::Run(Action::NewTab));
         }
 
@@ -51,16 +51,10 @@ fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32
     let active = i == app.active_tab;
     let title = tab.panes.iter().map(|p| p.title()).collect::<Vec<_>>().join("  ·  ");
     let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_H), Sense::click());
-    let fill = if active {
-        p.control
-    } else if resp.hovered() {
-        p.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, theme::RADIUS, fill);
     if active {
-        ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        theme::paint_lens(ui.painter(), rect, p, theme::RADIUS);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, theme::RADIUS, p.hover);
     }
 
     let icon = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(15.0, 15.0));
@@ -100,4 +94,19 @@ fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32
     } else if resp.dnd_hover_payload::<DragPaths>().is_some() {
         ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, p.accent), StrokeKind::Inside);
     }
+}
+
+/// The round "+" after the tabs.
+fn new_tab_button(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, TAB_H), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() {
+        p.pressed
+    } else if resp.hovered() {
+        p.lens
+    } else {
+        p.control
+    };
+    ui.painter().circle_filled(rect.center(), 13.0, fill);
+    paint_glyph(ui.painter(), Rect::from_center_size(rect.center(), vec2(15.0, 15.0)), Glyph::Plus, p.text2);
+    resp.on_hover_text("New tab (Ctrl+T)")
 }
