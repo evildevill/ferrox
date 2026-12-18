@@ -1,0 +1,53 @@
+//! Ferrox: a fast file manager for Linux that never waits on the disk.
+//!
+//! Usage: `ferrox [FOLDER...]` — each folder opens in a tab.
+
+#![forbid(unsafe_code)]
+
+mod actions;
+mod app;
+mod jobs;
+mod pane;
+mod ui;
+mod worker;
+
+use std::path::PathBuf;
+
+fn main() -> eframe::Result {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ferrox=info")).init();
+
+    let mut folders = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
+                println!("Ferrox {} — a fast file manager for Linux\n\nUsage: ferrox [FOLDER...]", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("-V" | "--version") => {
+                println!("ferrox {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            _ => {}
+        }
+        let s = arg.to_string_lossy();
+        // File managers are handed URIs by other apps ("Show in folder").
+        let p = match s.strip_prefix("file://") {
+            Some(rest) => ferrox_core::uri::unescape_path(rest),
+            None => PathBuf::from(&arg),
+        };
+        let p = std::path::absolute(&p).unwrap_or(p);
+        // A file opens its folder.
+        folders.push(if p.is_file() { p.parent().map(PathBuf::from).unwrap_or(p) } else { p });
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Ferrox")
+            .with_app_id("io.github.ferrox.Ferrox")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([560.0, 360.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native("Ferrox", options, Box::new(move |cc| Ok(Box::new(app::FerroxApp::new(cc, folders)))))
+}

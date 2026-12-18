@@ -1,0 +1,83 @@
+# Ferrox — Architecture
+
+## Crates
+
+```
+crates/
+  ferrox-core   pure model: no UI, no OS calls beyond std. Unit-tested.
+  ferrox-fs     the Linux layer: everything that touches the disk, processes or the desktop.
+  ferrox        the egui application.
+```
+
+Dependencies point one way: `ferrox → ferrox-fs → ferrox-core`. Nothing in `core` knows about egui;
+nothing in `fs` knows about the window.
+
+### ferrox-core
+| Module | Holds |
+|---|---|
+| `entry` | `Entry` (one item of a folder) and `EntryKind` |
+| `kind` | file type families from extensions (image, code, archive…) for icons and the Kind column |
+| `sort` | `SortSpec`, natural comparison, folders first |
+| `filter` | the as-you-type filter (substring or `*`/`?` glob) |
+| `history` | back/forward stack |
+| `format` | sizes, dates, permission strings |
+| `rename` | bulk rename rules and validation |
+| `names` | conflict-free names (`a (2).txt`) and name validation |
+| `uri` | `file://` URIs and percent-encoding (shared by Trash and thumbnails) |
+| `trashinfo` | the `.trashinfo` format |
+| `undo` | the undo/redo journal |
+| `settings` | `Settings` with atomic load/save |
+
+### ferrox-fs
+| Module | Holds |
+|---|---|
+| `listing` | read a folder into `Vec<Entry>` |
+| `watch` | inotify watch of the open folders (via `notify`) |
+| `places` | XDG user folders, mounted devices (`/proc/self/mountinfo`) and free space (`statvfs`) |
+| `trash` | the freedesktop.org home Trash: trash, list, restore, delete, empty |
+| `jobs` | the transfer engine: copy, move, trash, delete, with progress, cancel and conflict questions |
+| `apps` | `.desktop` applications, MIME types from shared-mime-info globs, defaults from `mimeapps.list` |
+| `launch` | open with default app, launch an app, open a terminal; always detached, never through a shell |
+| `search` | recursive name search, streaming and cancellable |
+| `thumbs` | thumbnails, sharing the freedesktop cache (`~/.cache/thumbnails`) with other file managers |
+| `props` | recursive folder size, owner names, permission changes |
+
+### ferrox (the app)
+| Module | Holds |
+|---|---|
+| `app` | `FerroxApp`: settings, tabs, clipboard, jobs, undo, dialogs; the frame loop |
+| `pane` | one folder view: location, entries, visible order, selection, filter, search, watcher |
+| `tab` | one or two panes |
+| `actions` | the `Action` enum: label, shortcut, and `run` — shared by keys, menus and the palette |
+| `worker` | background pools: listing, thumbnails, one-shot tasks; results come back over channels |
+| `ui/*` | toolbar, tab bar, sidebar, details/grid views, preview, status bar, dialogs, palette, settings, theme, icons |
+
+## Threading: the window never waits
+
+```
+ UI thread (egui frame)                    background threads
+ ─────────────────────                     ───────────────────
+ Pane::navigate ──── ListRequest ────────▶ lister ── Vec<Entry> ──┐
+ frame start  ◀────────────────────────────────────────────────────┘ (channel, generation-tagged)
+ ThumbCache::get ─── path ───────────────▶ thumb pool (N threads) ── ColorImage ─▶ texture
+ JobManager::start ─ JobSpec ────────────▶ job thread ── Progress / Question / Done ─▶ jobs panel
+ watcher (inotify) ─────────────────────── "changed" ─▶ debounced re-list
+```
+
+* Each request carries a **generation** number; a late answer for a folder the pane has already left is dropped.
+* Workers call `egui::Context::request_repaint` when they post a result, so the UI wakes only when needed.
+* A job that meets a name conflict sends a question and blocks *its own* thread on the answer; the UI never blocks.
+
+## Data on disk
+
+| What | Where |
+|---|---|
+| Settings, bookmarks, session | `$XDG_CONFIG_HOME/ferrox/settings.toml` (`FERROX_CONFIG_DIR` overrides) |
+| Thumbnails | `$XDG_CACHE_HOME/thumbnails/{normal,large}/<md5(uri)>.png` (shared, freedesktop spec) |
+| Trash | `$XDG_DATA_HOME/Trash/{files,info}` (shared, freedesktop spec) |
+
+## Design rules
+1. **One source of truth per concept.** Shortcuts, menu items and palette entries all come from `Action`.
+2. **Never through a shell.** File names are untrusted; processes get argument vectors.
+3. **Reversible by default.** Delete means Trash; every reversible job records an undo entry.
+4. **Pure first.** Anything that can be decided without the disk lives in `ferrox-core` with tests.

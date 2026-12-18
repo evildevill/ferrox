@@ -1,0 +1,818 @@
+//! The application: state, the frame loop, and what every command does.
+//!
+//! Each frame: apply background results → handle keys → draw (the UI queues `Cmd`s) → run the
+//! queued commands. Drawing never mutates app-wide state directly, which keeps borrows simple
+//! and every effect in one place: `run_cmd` and `run_action`.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Receiver;
+use eframe::egui;
+use ferrox_core::{Location, Settings, SortKey, ViewMode};
+use ferrox_fs::apps::AppDb;
+use ferrox_fs::jobs::{JobSpec, TransferMode};
+use ferrox_fs::places::{Mount, Space, UserFolder};
+use ferrox_fs::watch::DirWatcher;
+
+use crate::actions::Action;
+use crate::jobs::{JobCenter, Origin};
+use crate::pane::Pane;
+use crate::ui;
+use crate::ui::dialogs::Dialog;
+use crate::ui::preview::Preview;
+use crate::worker::Thumbnails;
+
+/// What the UI asks for; run after drawing.
+pub enum Cmd {
+    Run(Action),
+    Go(Location),
+    Open(Vec<PathBuf>),
+    OpenInNewTab(PathBuf),
+    OpenWithApp(String, Vec<PathBuf>),
+    Transfer { sources: Vec<PathBuf>, dest: PathBuf, mode: TransferMode },
+    FocusPane(usize),
+    ActivateTab(usize),
+    CloseTabAt(usize),
+    ToggleBookmark(PathBuf),
+    SortBy(SortKey),
+    Restore(Vec<PathBuf>),
+    PasteInto(PathBuf),
+    Rename { from: PathBuf, to: String },
+    Job(JobSpec),
+    Toast(String),
+    SettingsChanged,
+}
+
+pub struct Tab {
+    pub panes: Vec<Pane>,
+    pub active: usize,
+}
+
+impl Tab {
+    fn new(ctx: &egui::Context, loc: Location) -> Self {
+        let mut p = Pane::new(loc);
+        p.refresh(ctx);
+        Tab { panes: vec![p], active: 0 }
+    }
+
+    pub fn pane(&self) -> &Pane {
+        &self.panes[self.active]
+    }
+
+    pub fn pane_mut(&mut self) -> &mut Pane {
+        &mut self.panes[self.active]
+    }
+}
+
+pub struct Clipboard {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+    /// The text we put on the system clipboard, to recognise our own copy on paste.
+    pub text: String,
+}
+
+/// User folders and mounts with their free space, as read by a worker.
+type PlacesScan = (Vec<UserFolder>, Vec<(Mount, Option<Space>)>);
+
+#[derive(Default)]
+pub struct Places {
+    pub user: Vec<UserFolder>,
+    pub mounts: Vec<(Mount, Option<Space>)>,
+    rx: Option<Receiver<PlacesScan>>,
+    last: Option<Instant>,
+}
+
+pub struct FerroxApp {
+    pub settings: Settings,
+    settings_path: PathBuf,
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    closed_tabs: Vec<Location>,
+    pub jobs: JobCenter,
+    pub thumbs: Thumbnails,
+    pub apps: Option<Arc<AppDb>>,
+    apps_rx: Option<Receiver<AppDb>>,
+    pub places: Places,
+    pub clipboard: Option<Clipboard>,
+    pub dialog: Option<Dialog>,
+    pub toasts: Vec<(String, Instant)>,
+    pub preview: Preview,
+    watcher: Option<DirWatcher>,
+    watch_rx: Receiver<PathBuf>,
+    changed_dirs: HashSet<PathBuf>,
+    last_change: Option<Instant>,
+    /// Set by actions; the toolbar consumes them when it draws.
+    pub focus_address: bool,
+    pub focus_filter: bool,
+    pub address_edit: Option<String>,
+    pub queue: Vec<Cmd>,
+    screenshot: Option<(PathBuf, u32)>,
+}
+
+impl FerroxApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        let settings_path = Settings::default_path();
+        let settings = Settings::load(&settings_path);
+        ui::theme::apply(&ctx, &settings);
+
+        let mut tabs = Vec::new();
+        for p in start.into_iter().filter(|p| p.is_dir()) {
+            tabs.push(Tab::new(&ctx, Location::Dir(p)));
+        }
+        if tabs.is_empty() && settings.restore_session {
+            for s in settings.session.iter().filter(|s| s.left.is_dir()) {
+                let mut t = Tab::new(&ctx, Location::Dir(s.left.clone()));
+                if let Some(r) = s.right.as_ref().filter(|r| r.is_dir()) {
+                    let mut p = Pane::new(Location::Dir(r.clone()));
+                    p.refresh(&ctx);
+                    t.panes.push(p);
+                }
+                tabs.push(t);
+            }
+        }
+        if tabs.is_empty() {
+            tabs.push(Tab::new(&ctx, Location::Dir(home())));
+        }
+
+        let (wtx, watch_rx) = crossbeam_channel::unbounded();
+        let c = ctx.clone();
+        let watcher = DirWatcher::new(wtx, move || c.request_repaint_after(Duration::from_millis(150)));
+        let apps_rx = Some(crate::worker::spawn(&ctx, AppDb::load));
+        let screenshot = std::env::var_os("FERROX_SCREENSHOT").map(|p| (PathBuf::from(p), 0));
+
+        FerroxApp {
+            settings,
+            settings_path,
+            tabs,
+            active_tab: 0,
+            closed_tabs: Vec::new(),
+            jobs: JobCenter::default(),
+            thumbs: Thumbnails::new(&ctx),
+            apps: None,
+            apps_rx,
+            places: Places::default(),
+            clipboard: None,
+            dialog: None,
+            toasts: Vec::new(),
+            preview: Preview::default(),
+            watcher,
+            watch_rx,
+            changed_dirs: HashSet::new(),
+            last_change: None,
+            focus_address: false,
+            focus_filter: false,
+            address_edit: None,
+            queue: Vec::new(),
+            screenshot,
+        }
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active_tab]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active_tab]
+    }
+
+    pub fn pane(&self) -> &Pane {
+        self.tab().pane()
+    }
+
+    pub fn pane_mut(&mut self) -> &mut Pane {
+        self.tab_mut().pane_mut()
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push((text.into(), Instant::now()));
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.session = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                let left = t.panes[0].dir()?.to_path_buf();
+                let right = t.panes.get(1).and_then(|p| p.dir()).map(Path::to_path_buf);
+                Some(ferrox_core::settings::SessionTab { left, right })
+            })
+            .collect();
+        if let Err(e) = self.settings.save(&self.settings_path) {
+            log::warn!("settings not saved: {e}");
+        }
+    }
+
+    // ── background results ───────────────────────────────────────────────────────────────────
+
+    fn pump(&mut self, ctx: &egui::Context) {
+        let (sort, hidden) = (self.settings.sort, self.settings.show_hidden);
+        for tab in &mut self.tabs {
+            for pane in &mut tab.panes {
+                pane.pump(sort, hidden);
+            }
+        }
+        self.thumbs.pump();
+
+        if let Some(db) = self.apps_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.apps = Some(Arc::new(db));
+            self.apps_rx = None;
+        }
+
+        // Sidebar places: re-read every few seconds (USB sticks come and go).
+        if let Some(rx) = &self.places.rx {
+            if let Ok((user, mounts)) = rx.try_recv() {
+                self.places.user = user;
+                self.places.mounts = mounts;
+                self.places.rx = None;
+            }
+        } else if self.places.last.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            self.places.last = Some(Instant::now());
+            self.places.rx = Some(crate::worker::spawn(ctx, || {
+                let mounts = ferrox_fs::places::mounts().into_iter().map(|m| {
+                    // A hung network mount must not hold up the rest: only local ones get statvfs.
+                    let space = if m.network { None } else { ferrox_fs::places::space(&m.mount_point) };
+                    (m, space)
+                });
+                (ferrox_fs::places::user_folders(), mounts.collect())
+            }));
+            ctx.request_repaint_after(Duration::from_secs(4));
+        }
+
+        // Jobs: progress, conflicts, results.
+        let finished = self.jobs.pump();
+        for m in finished.messages {
+            self.toast(m);
+        }
+        self.changed_dirs.extend(finished.touched);
+        if !finished.created.is_empty() {
+            let pane = self.pane_mut();
+            if let Some(dir) = pane.dir().map(Path::to_path_buf) {
+                let here: Vec<PathBuf> = finished.created.into_iter().filter(|p| p.parent() == Some(dir.as_path())).collect();
+                if !here.is_empty() {
+                    pane.selected = here.iter().cloned().collect();
+                    pane.cursor = here.last().cloned();
+                    pane.scroll_to_cursor = true;
+                }
+            }
+        }
+        if !self.changed_dirs.is_empty() && self.last_change.is_none() {
+            self.last_change = Some(Instant::now());
+        }
+        if self.jobs.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        // Live updates: coalesce bursts (an extract writes thousands of files) into one re-read.
+        for dir in self.watch_rx.try_iter() {
+            self.changed_dirs.insert(dir);
+            self.last_change.get_or_insert_with(Instant::now);
+        }
+        if let Some(t) = self.last_change {
+            if t.elapsed() >= Duration::from_millis(200) {
+                let dirs = std::mem::take(&mut self.changed_dirs);
+                self.last_change = None;
+                for dir in &dirs {
+                    self.thumbs.invalidate_dir(dir);
+                }
+                let trash_files = ferrox_fs::trash::Trash::home().files_dir();
+                for tab in &mut self.tabs {
+                    for pane in &mut tab.panes {
+                        let hit = match &pane.location {
+                            Location::Dir(d) => dirs.contains(d),
+                            Location::Trash => dirs.contains(&trash_files),
+                        };
+                        if hit {
+                            pane.refresh(ctx);
+                        }
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+
+        // Watch exactly the folders on screen.
+        if let Some(w) = &mut self.watcher {
+            let mut dirs: Vec<PathBuf> = self.tabs[self.active_tab].panes.iter().filter_map(|p| p.dir().map(Path::to_path_buf)).collect();
+            if self.tabs[self.active_tab].panes.iter().any(Pane::is_trash) {
+                dirs.push(ferrox_fs::trash::Trash::home().files_dir());
+            }
+            w.set(dirs);
+        }
+
+        self.toasts.retain(|(_, t)| t.elapsed() < Duration::from_secs(5));
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    // ── keyboard ─────────────────────────────────────────────────────────────────────────────
+
+    fn input(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some() || !self.jobs.conflicts.is_empty() {
+            return; // dialogs own the keyboard
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        let mut fired = Vec::new();
+        ctx.input_mut(|i| {
+            for &action in Action::ALL {
+                if action.is_clipboard() {
+                    continue;
+                }
+                for sc in action.shortcuts() {
+                    if (!typing || action.works_while_typing(sc)) && i.consume_shortcut(sc) {
+                        fired.push(action);
+                    }
+                }
+            }
+        });
+        for a in fired {
+            self.queue.push(Cmd::Run(a));
+        }
+        if typing || self.pane().renaming.is_some() {
+            return;
+        }
+        // Clipboard keys arrive as events (see actions.rs), together with the clipboard's text.
+        let events = ctx.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                egui::Event::Copy => self.queue.push(Cmd::Run(Action::Copy)),
+                egui::Event::Cut => self.queue.push(Cmd::Run(Action::Cut)),
+                egui::Event::Paste(text) => self.paste(Some(&text), None),
+                egui::Event::Text(t) if !t.trim().is_empty() => self.pane_mut().type_ahead(&t),
+                _ => {}
+            }
+        }
+        let (grid, cols) = (self.settings.view == ViewMode::Grid, self.grid_columns(ctx));
+        let step = if grid { cols as isize } else { 1 };
+        let (deltas, shift) = ctx.input(|i| {
+            let page = 12 * step;
+            let mut keys = vec![
+                (egui::Key::ArrowDown, step),
+                (egui::Key::ArrowUp, -step),
+                (egui::Key::PageDown, page),
+                (egui::Key::PageUp, -page),
+                (egui::Key::Home, isize::MIN / 2),
+                (egui::Key::End, isize::MAX / 2),
+            ];
+            if grid {
+                keys.extend([(egui::Key::ArrowRight, 1), (egui::Key::ArrowLeft, -1)]);
+            }
+            let deltas: Vec<isize> = keys.iter().filter(|(k, _)| !i.modifiers.alt && i.key_pressed(*k)).map(|(_, d)| *d).collect();
+            (deltas, i.modifiers.shift)
+        });
+        for d in deltas {
+            self.pane_mut().move_cursor(d, shift);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let pane = self.pane_mut();
+            if pane.search.is_some() {
+                pane.end_search(ctx);
+            } else if !pane.filter_text.is_empty() {
+                pane.filter_text.clear();
+                let (s, h) = (self.settings.sort, self.settings.show_hidden);
+                self.pane_mut().rebuild(s, h);
+            } else {
+                pane.selected.clear();
+            }
+        }
+    }
+
+    /// Columns of the grid view in the active pane (for Up/Down moving a whole row).
+    fn grid_columns(&self, ctx: &egui::Context) -> usize {
+        let width = ctx.memory(|m| m.data.get_temp::<f32>(egui::Id::unique(("grid-width", self.pane().id)))).unwrap_or(800.0);
+        ((width / (self.settings.grid_size + 16.0)).floor() as usize).max(1)
+    }
+
+    // ── commands ─────────────────────────────────────────────────────────────────────────────
+
+    fn run_queue(&mut self, ctx: &egui::Context) {
+        let mut guard = 0;
+        while !self.queue.is_empty() && guard < 8 {
+            guard += 1;
+            for cmd in std::mem::take(&mut self.queue) {
+                self.run_cmd(ctx, cmd);
+            }
+        }
+    }
+
+    fn run_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        match cmd {
+            Cmd::Run(a) => self.run_action(ctx, a),
+            Cmd::Go(loc) => {
+                self.address_edit = None;
+                self.pane_mut().navigate(ctx, loc);
+            }
+            Cmd::Open(paths) => self.open(ctx, paths),
+            Cmd::OpenInNewTab(p) => {
+                self.tabs.insert(self.active_tab + 1, Tab::new(ctx, Location::Dir(p)));
+            }
+            Cmd::OpenWithApp(id, files) => {
+                let app = self.apps.as_ref().and_then(|db| db.all().iter().find(|a| a.id == id).cloned());
+                if let Some(app) = app
+                    && let Err(e) = ferrox_fs::launch::launch_app(&app, &files, &self.settings.terminal)
+                {
+                    self.toast(format!("Couldn't start {}: {e}", app.name));
+                }
+            }
+            Cmd::Transfer { sources, dest, mode } => {
+                let sources: Vec<PathBuf> =
+                    sources.into_iter().filter(|s| mode == TransferMode::Copy || s.parent() != Some(dest.as_path())).collect();
+                self.jobs.start(ctx, JobSpec::into_dir(&sources, &dest, mode), Origin::User);
+            }
+            Cmd::FocusPane(i) => {
+                let tab = self.tab_mut();
+                if i < tab.panes.len() {
+                    tab.active = i;
+                }
+            }
+            Cmd::ActivateTab(i) => {
+                if i < self.tabs.len() {
+                    self.active_tab = i;
+                    self.address_edit = None;
+                }
+            }
+            Cmd::CloseTabAt(i) => self.close_tab(i),
+            Cmd::ToggleBookmark(p) => {
+                self.settings.toggle_bookmark(&p);
+                self.save_settings();
+            }
+            Cmd::SortBy(key) => {
+                self.settings.sort = self.settings.sort.clicked(key);
+                self.resort();
+                self.save_settings();
+            }
+            Cmd::Restore(paths) => self.jobs.start(ctx, JobSpec::Restore(paths), Origin::User),
+            Cmd::PasteInto(dir) => self.paste(None, Some(dir)),
+            Cmd::Rename { from, to } => {
+                if to.is_empty() || from.file_name().is_some_and(|n| n.to_string_lossy() == to) {
+                    return;
+                }
+                match ferrox_core::names::validate(&to) {
+                    Ok(()) => {
+                        // If the name is taken, the job asks before anything is replaced.
+                        let dest = from.with_file_name(&to);
+                        self.jobs.start(ctx, JobSpec::Transfer { pairs: vec![(from, dest)], mode: TransferMode::Move }, Origin::User);
+                    }
+                    Err(e) => self.toast(e.to_string()),
+                }
+            }
+            Cmd::Job(spec) => self.jobs.start(ctx, spec, Origin::User),
+            Cmd::Toast(t) => self.toast(t),
+            Cmd::SettingsChanged => {
+                ui::theme::apply(ctx, &self.settings);
+                self.resort();
+                self.save_settings();
+            }
+        }
+    }
+
+    fn resort(&mut self) {
+        let (s, h) = (self.settings.sort, self.settings.show_hidden);
+        for tab in &mut self.tabs {
+            for p in &mut tab.panes {
+                p.rebuild(s, h);
+            }
+        }
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if self.tabs.len() == 1 {
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        self.closed_tabs.push(tab.panes[0].location.clone());
+        if self.active_tab >= self.tabs.len() || self.active_tab > i {
+            self.active_tab = self.active_tab.saturating_sub(1).min(self.tabs.len() - 1);
+        }
+    }
+
+    /// Opens folders here (one) or files with their default app.
+    fn open(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        // What we listed already knows which items are folders; only unknown paths are asked.
+        let is_dir = |p: &PathBuf| self.pane().find(p).map(|e| e.is_dir()).unwrap_or_else(|| p.is_dir());
+        let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(is_dir);
+        if let [dir] = dirs.as_slice() {
+            self.pane_mut().navigate(ctx, Location::Dir(dir.clone()));
+        } else {
+            for d in dirs {
+                self.tabs.push(Tab::new(ctx, Location::Dir(d)));
+            }
+        }
+        for f in files {
+            if let Err(e) = ferrox_fs::launch::open_default(&f) {
+                self.toast(format!("Couldn't open {}: {e}", f.display()));
+            }
+        }
+    }
+
+    fn other_pane_dir(&self) -> Option<PathBuf> {
+        let tab = self.tab();
+        tab.panes.get(1 - tab.active.min(1)).filter(|_| tab.panes.len() == 2).and_then(|p| p.dir().map(Path::to_path_buf))
+    }
+
+    fn set_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
+        let paths = self.pane().selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let text = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+        ctx.copy_text(text.clone());
+        let n = paths.len();
+        self.clipboard = Some(Clipboard { paths, cut, text });
+        self.toast(format!("{} {}", ferrox_core::format::count(n, "item", "items"), if cut { "cut" } else { "copied" }));
+    }
+
+    /// Pastes our own clipboard, or paths copied as text by another program (one per line,
+    /// plain or `file://`), into the folder that is open.
+    fn paste(&mut self, system_text: Option<&str>, into: Option<PathBuf>) {
+        let Some(dest) = into.or_else(|| self.pane().dir().map(Path::to_path_buf)) else { return };
+        let ours = self.clipboard.as_ref().filter(|c| system_text.is_none_or(|t| t.trim() == c.text.trim()));
+        let (sources, cut) = match ours {
+            Some(c) => (c.paths.clone(), c.cut),
+            None => {
+                let Some(text) = system_text else { return };
+                let paths: Vec<PathBuf> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| l.strip_prefix("file://").map(ferrox_core::uri::unescape_path).unwrap_or_else(|| PathBuf::from(l)))
+                    .collect();
+                if paths.is_empty() || !paths.iter().all(|p| p.is_absolute() && p.exists()) {
+                    return; // ordinary text, not files
+                }
+                (paths, false)
+            }
+        };
+        let mode = if cut { TransferMode::Move } else { TransferMode::Copy };
+        self.queue.push(Cmd::Transfer { sources, dest, mode });
+        if cut {
+            self.clipboard = None; // a cut is pasted once
+        }
+    }
+
+    fn run_action(&mut self, ctx: &egui::Context, action: Action) {
+        use Action::*;
+        let selection = self.pane().selected_paths();
+        match action {
+            NewTab => {
+                let loc = self.pane().location.clone();
+                self.tabs.insert(self.active_tab + 1, Tab::new(ctx, loc));
+                self.active_tab += 1;
+            }
+            CloseTab => {
+                if self.tabs.len() == 1 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.close_tab(self.active_tab);
+                }
+            }
+            ReopenTab => {
+                if let Some(loc) = self.closed_tabs.pop() {
+                    self.tabs.insert(self.active_tab + 1, Tab::new(ctx, loc));
+                    self.active_tab += 1;
+                }
+            }
+            NextTab => self.active_tab = (self.active_tab + 1) % self.tabs.len(),
+            PrevTab => self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(),
+            NewWindow => {
+                let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(home);
+                if let Ok(exe) = std::env::current_exe()
+                    && let Err(e) = std::process::Command::new(exe).arg(dir).spawn()
+                {
+                    self.toast(format!("Couldn't open a window: {e}"));
+                }
+            }
+            Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Back => self.pane_mut().back(ctx),
+            Forward => self.pane_mut().forward(ctx),
+            Up => self.pane_mut().up(ctx),
+            Home => self.pane_mut().navigate(ctx, Location::Dir(home())),
+            Refresh => {
+                let pane = self.pane_mut();
+                if pane.search.is_none() {
+                    pane.refresh(ctx);
+                }
+            }
+            FocusAddress => self.focus_address = true,
+            Find => self.focus_filter = true,
+            ToggleHidden => {
+                self.settings.show_hidden = !self.settings.show_hidden;
+                self.queue.push(Cmd::SettingsChanged);
+            }
+            ToggleDualPane => {
+                let tab = self.tab_mut();
+                if tab.panes.len() == 2 {
+                    tab.panes.truncate(1);
+                    tab.active = 0;
+                } else {
+                    let mut p = Pane::new(tab.pane().location.clone());
+                    p.refresh(ctx);
+                    tab.panes.push(p);
+                    tab.active = 1;
+                }
+            }
+            SwitchPane => {
+                let tab = self.tab_mut();
+                tab.active = (tab.active + 1) % tab.panes.len();
+            }
+            ToggleSidebar => {
+                self.settings.show_sidebar = !self.settings.show_sidebar;
+                self.save_settings();
+            }
+            TogglePreview => {
+                self.settings.show_preview = !self.settings.show_preview;
+                self.save_settings();
+            }
+            ViewDetails | ViewGrid => {
+                self.settings.view = if action == ViewDetails { ViewMode::Details } else { ViewMode::Grid };
+                self.save_settings();
+            }
+            ZoomIn | ZoomOut | ZoomReset => {
+                if self.settings.view == ViewMode::Grid {
+                    let g = &mut self.settings.grid_size;
+                    *g = match action {
+                        ZoomIn => (*g * 1.2).min(256.0),
+                        ZoomOut => (*g / 1.2).max(48.0),
+                        _ => 96.0,
+                    };
+                } else {
+                    let s = &mut self.settings.ui_scale;
+                    *s = match action {
+                        ZoomIn => (*s + 0.1).min(2.0),
+                        ZoomOut => (*s - 0.1).max(0.7),
+                        _ => 1.0,
+                    };
+                }
+                self.queue.push(Cmd::SettingsChanged);
+            }
+            SelectAll => self.pane_mut().select_all(),
+            InvertSelection => self.pane_mut().invert_selection(),
+            Open => {
+                if self.pane().is_trash() {
+                    return;
+                }
+                self.open(ctx, selection);
+            }
+            OpenWith => {
+                if let (Some(db), false) = (self.apps.clone(), selection.is_empty()) {
+                    self.dialog = Some(Dialog::open_with(&db, selection));
+                }
+            }
+            OpenTerminal => {
+                let dir = self.pane().dir().map(Path::to_path_buf).unwrap_or_else(home);
+                if let Err(e) = ferrox_fs::launch::open_terminal(&dir, &self.settings.terminal) {
+                    self.toast(format!("Couldn't open a terminal: {e}. Set one in Settings."));
+                }
+            }
+            Copy => self.set_clipboard(ctx, false),
+            Cut => self.set_clipboard(ctx, true),
+            Paste => self.paste(None, None),
+            CopyPath => {
+                let paths =
+                    if selection.is_empty() { self.pane().dir().map(|d| vec![d.to_path_buf()]).unwrap_or_default() } else { selection };
+                let text = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+                ctx.copy_text(text);
+                self.toast("Path copied");
+            }
+            Rename => match selection.as_slice() {
+                [] => {}
+                [one] if !self.pane().is_trash() => {
+                    let name = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.pane_mut().renaming = Some((one.clone(), name));
+                }
+                _ if !self.pane().is_trash() => self.dialog = Some(Dialog::bulk_rename(selection)),
+                _ => {}
+            },
+            Duplicate => {
+                if let Some(dir) = self.pane().dir().map(Path::to_path_buf) {
+                    // Into the same folder: the engine names each copy "name (2)".
+                    self.jobs.start(ctx, JobSpec::into_dir(&selection, &dir, TransferMode::Copy), Origin::User);
+                }
+            }
+            Trash => {
+                if self.pane().is_trash() {
+                    if !selection.is_empty() {
+                        self.dialog = Some(Dialog::ConfirmDelete(selection));
+                    }
+                } else if self.settings.confirm_trash && !selection.is_empty() {
+                    self.dialog = Some(Dialog::ConfirmTrash(selection));
+                } else {
+                    self.jobs.start(ctx, JobSpec::Trash(selection), Origin::User);
+                }
+            }
+            DeletePermanently => {
+                if !selection.is_empty() {
+                    self.dialog = Some(Dialog::ConfirmDelete(selection));
+                }
+            }
+            NewFolder | NewFile => {
+                if let Some(dir) = self.pane().dir() {
+                    self.dialog = Some(Dialog::new_item(dir.to_path_buf(), action == NewFolder));
+                }
+            }
+            CopyToOtherPane | MoveToOtherPane => match self.other_pane_dir() {
+                Some(dest) => {
+                    let mode = if action == CopyToOtherPane { TransferMode::Copy } else { TransferMode::Move };
+                    self.queue.push(Cmd::Transfer { sources: selection, dest, mode });
+                }
+                None => self.toast("Open the dual pane first (F3)"),
+            },
+            Undo => match self.jobs.undo(ctx) {
+                Some(m) => self.toast(m),
+                None => self.toast("Nothing to undo"),
+            },
+            Redo => match self.jobs.redo(ctx) {
+                Some(m) => self.toast(m),
+                None => self.toast("Nothing to redo"),
+            },
+            Properties => {
+                let paths =
+                    if selection.is_empty() { self.pane().dir().map(|d| vec![d.to_path_buf()]).unwrap_or_default() } else { selection };
+                if !paths.is_empty() {
+                    self.dialog = Some(Dialog::properties(ctx, paths));
+                }
+            }
+            QuickLook => {
+                if let Some(cursor) = self.pane().cursor.clone().or_else(|| selection.first().cloned()) {
+                    self.dialog = Some(Dialog::quick_look(ctx, cursor));
+                }
+            }
+            Bookmark => {
+                if let Some(d) = self.pane().dir().map(Path::to_path_buf) {
+                    self.queue.push(Cmd::ToggleBookmark(d));
+                }
+            }
+            EmptyTrash => self.dialog = Some(Dialog::ConfirmEmptyTrash),
+            CommandPalette => self.dialog = Some(Dialog::palette()),
+            Settings => self.dialog = Some(Dialog::Settings),
+        }
+    }
+
+    // ── drawing ──────────────────────────────────────────────────────────────────────────────
+
+    fn title(&self) -> String {
+        let pane = self.pane();
+        match pane.dir() {
+            Some(d) => format!("{} — Ferrox", d.display()),
+            None => format!("{} — Ferrox", pane.title()),
+        }
+    }
+
+    fn handle_external_drop(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty()
+            && let Some(dest) = self.pane().dir().map(Path::to_path_buf)
+        {
+            self.queue.push(Cmd::Transfer { sources: dropped, dest, mode: TransferMode::Copy });
+        }
+    }
+
+    fn screenshot_hook(&mut self, ctx: &egui::Context) {
+        // FERROX_SCREENSHOT=out.png: save the window once it has settled, then quit (docs, CI).
+        let Some((path, frames)) = &mut self.screenshot else { return };
+        *frames += 1;
+        if *frames == 40 {
+            let (path, c) = (path.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.resolution();
+                let rgba: Vec<u8> = img.pixels().iter().flat_map(|px| px.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                    && let Err(e) = buf.save(&path)
+                {
+                    log::error!("screenshot not saved: {e}");
+                }
+                c.send_viewport_cmd(egui::ViewportCommand::Close);
+                c.request_repaint();
+            });
+        }
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for FerroxApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.pump(&ctx);
+        self.input(&ctx);
+        self.run_queue(&ctx);
+        self.handle_external_drop(&ctx);
+
+        ui::draw(self, ui);
+
+        self.run_queue(&ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_settings();
+        }
+        self.screenshot_hook(&ctx);
+    }
+}
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}

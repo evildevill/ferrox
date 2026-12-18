@@ -1,0 +1,22 @@
+[package]
+name = "ferrox"
+description = "A fast, never-freezing file manager for Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ferrox"
+path = "src/main.rs"
+
+[dependencies]
+ferrox-core.workspace = true
+ferrox-fs.workspace = true
+eframe.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+log.workspace = true
+env_logger.workspace = true
+dirs.workspace = true

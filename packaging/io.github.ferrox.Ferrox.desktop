@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Ferrox
+GenericName=File Manager
+Comment=Browse and manage files — fast, with tabs and dual panes
+Exec=ferrox %U
+Icon=io.github.ferrox.Ferrox
+Terminal=false
+Categories=System;FileTools;FileManager;Core;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;browser;manager;
+StartupWMClass=io.github.ferrox.Ferrox
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=ferrox

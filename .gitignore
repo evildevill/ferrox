@@ -1,0 +1,5 @@
+/target
+/rustyfiles-main
+*.swp
+.idea/
+.vscode/

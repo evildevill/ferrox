@@ -1,0 +1,34 @@
+//! ferrox-fs: everything in Ferrox that touches the disk, other processes or the desktop.
+//!
+//! Every function here may block; the app only calls them from worker threads.
+//! `unsafe` is confined to [`sys`]. See `docs/architecture.md`.
+
+#![deny(unsafe_code)]
+
+pub mod apps;
+pub mod jobs;
+pub mod launch;
+pub mod listing;
+pub mod places;
+pub mod preview;
+pub mod props;
+pub mod search;
+#[allow(unsafe_code)]
+mod sys;
+pub mod thumbs;
+pub mod trash;
+pub mod watch;
+
+#[cfg(test)]
+mod testutil;
+
+pub use sys::rename_noreplace;
+
+/// Whether `program` is an executable in `$PATH` (or an existing absolute path).
+pub fn on_path(program: &str) -> bool {
+    let p = std::path::Path::new(program);
+    if p.is_absolute() {
+        return p.is_file();
+    }
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+}

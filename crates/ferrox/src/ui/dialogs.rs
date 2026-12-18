@@ -1,0 +1,716 @@
+//! Modal dialogs. One is open at a time (`FerroxApp::dialog`); a job's conflict question takes
+//! precedence over it because that job is waiting.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crossbeam_channel::Receiver;
+use eframe::egui::{self, Key, RichText};
+use ferrox_core::rename::{CaseChange, RenameRule};
+use ferrox_core::{Entry, Location, Settings, Theme, ViewMode, format};
+use ferrox_fs::apps::{App, AppDb};
+use ferrox_fs::jobs::{JobSpec, Resolution, TransferMode};
+use ferrox_fs::props::{Owner, Totals};
+
+use super::preview::{self, Preview};
+use crate::actions::Action;
+use crate::app::{Cmd, FerroxApp};
+
+pub enum Dialog {
+    NewItem { dir: PathBuf, is_dir: bool, name: String },
+    BulkRename { paths: Vec<PathBuf>, rule: RenameRule },
+    ConfirmTrash(Vec<PathBuf>),
+    ConfirmDelete(Vec<PathBuf>),
+    ConfirmEmptyTrash,
+    Properties(Box<Props>),
+    OpenWith { paths: Vec<PathBuf>, apps: Vec<App>, all: Vec<App>, show_all: bool, filter: String },
+    QuickLook(Preview),
+    Palette { query: String, selected: usize },
+    Settings,
+}
+
+impl Dialog {
+    pub fn new_item(dir: PathBuf, is_dir: bool) -> Self {
+        let name = if is_dir { "New Folder" } else { "New File.txt" }.to_string();
+        Dialog::NewItem { dir, is_dir, name }
+    }
+
+    pub fn bulk_rename(paths: Vec<PathBuf>) -> Self {
+        Dialog::BulkRename { paths, rule: RenameRule::default() }
+    }
+
+    pub fn open_with(db: &AppDb, paths: Vec<PathBuf>) -> Self {
+        let first = &paths[0];
+        let name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mime = db.mime_for(&name, first.is_dir());
+        let apps: Vec<App> = db.apps_for(&mime).into_iter().cloned().collect();
+        let show_all = apps.is_empty();
+        Dialog::OpenWith { paths, apps, all: db.all().to_vec(), show_all, filter: String::new() }
+    }
+
+    pub fn properties(ctx: &egui::Context, paths: Vec<PathBuf>) -> Self {
+        Dialog::Properties(Box::new(Props::new(ctx, paths)))
+    }
+
+    pub fn quick_look(ctx: &egui::Context, path: PathBuf) -> Self {
+        Dialog::QuickLook(Preview::load(ctx, path, 2048))
+    }
+
+    pub fn palette() -> Self {
+        Dialog::Palette { query: String::new(), selected: 0 }
+    }
+}
+
+// ── properties ──────────────────────────────────────────────────────────────────────────────
+
+pub struct Props {
+    pub paths: Vec<PathBuf>,
+    info: Option<(Option<Entry>, Option<Owner>)>,
+    info_rx: Receiver<(Option<Entry>, Option<Owner>)>,
+    totals: Totals,
+    counting: bool,
+    totals_rx: Receiver<(Totals, bool)>,
+    cancel: Arc<AtomicBool>,
+    mode: u32,
+    mode_loaded: bool,
+    chmod: Option<(u32, Receiver<std::io::Result<()>>)>,
+    pub error: Option<String>,
+}
+
+impl Props {
+    fn new(ctx: &egui::Context, paths: Vec<PathBuf>) -> Self {
+        let first = paths[0].clone();
+        let info_rx = crate::worker::spawn(ctx, move || (ferrox_fs::listing::entry_from(&first), ferrox_fs::props::owner(&first)));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, totals_rx) = crossbeam_channel::unbounded();
+        let (flag, list, c) = (cancel.clone(), paths.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut sum = Totals::default();
+            for p in &list {
+                let base = sum;
+                let t = ferrox_fs::props::tree_size(p, &flag, |t| {
+                    let _ = tx.send((Totals { bytes: base.bytes + t.bytes, files: base.files + t.files, dirs: base.dirs + t.dirs }, false));
+                    c.request_repaint();
+                });
+                sum = Totals { bytes: sum.bytes + t.bytes, files: sum.files + t.files, dirs: sum.dirs + t.dirs };
+            }
+            let _ = tx.send((sum, true));
+            c.request_repaint();
+        });
+        Props {
+            paths,
+            info: None,
+            info_rx,
+            totals: Totals::default(),
+            counting: true,
+            totals_rx,
+            cancel,
+            mode: 0,
+            mode_loaded: false,
+            chmod: None,
+            error: None,
+        }
+    }
+
+    pub fn pump(&mut self) {
+        if let Ok(info) = self.info_rx.try_recv() {
+            if let Some(e) = &info.0 {
+                self.mode = e.mode;
+                self.mode_loaded = true;
+            }
+            self.info = Some(info);
+        }
+        for (t, done) in self.totals_rx.try_iter() {
+            self.totals = t;
+            self.counting = !done;
+        }
+        if let Some((old, rx)) = &self.chmod
+            && let Ok(r) = rx.try_recv()
+        {
+            if let Err(e) = r {
+                self.error = Some(format!("Permissions not changed: {e}"));
+                self.mode = *old;
+            }
+            self.chmod = None;
+        }
+    }
+
+    fn set_mode(&mut self, ctx: &egui::Context, old: u32) {
+        let (path, mode) = (self.paths[0].clone(), self.mode);
+        self.error = None;
+        self.chmod = Some((old, crate::worker::spawn(ctx, move || ferrox_fs::props::set_mode(&path, mode))));
+    }
+}
+
+impl Drop for Props {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+pub fn show(app: &mut FerroxApp, ctx: &egui::Context) {
+    if !app.jobs.conflicts.is_empty() {
+        conflict(app, ctx);
+        return;
+    }
+    let Some(mut dialog) = app.dialog.take() else { return };
+    let keep = match &mut dialog {
+        Dialog::NewItem { dir, is_dir, name } => new_item(app, ctx, dir, *is_dir, name),
+        Dialog::BulkRename { paths, rule } => bulk_rename(app, ctx, paths, rule),
+        Dialog::ConfirmTrash(paths) => confirm(
+            app,
+            ctx,
+            &format!("Move {} to the Trash?", describe(paths)),
+            "You can restore them from the Trash.",
+            "Move to Trash",
+            Cmd::Job(JobSpec::Trash(paths.clone())),
+        ),
+        Dialog::ConfirmDelete(paths) => confirm(
+            app,
+            ctx,
+            &format!("Permanently delete {}?", describe(paths)),
+            "This can't be undone.",
+            "Delete",
+            Cmd::Job(JobSpec::Delete(paths.clone())),
+        ),
+        Dialog::ConfirmEmptyTrash => {
+            confirm(app, ctx, "Empty the Trash?", "Everything in it is deleted for good.", "Empty Trash", Cmd::Job(JobSpec::EmptyTrash))
+        }
+        Dialog::Properties(p) => properties(ctx, p),
+        Dialog::OpenWith { paths, apps, all, show_all, filter } => open_with(app, ctx, paths, apps, all, show_all, filter),
+        Dialog::QuickLook(p) => quick_look(app, ctx, p),
+        Dialog::Palette { query, selected } => palette(app, ctx, query, selected),
+        Dialog::Settings => settings(app, ctx),
+    };
+    // A dialog may have opened another one (the palette running "Settings").
+    if keep && app.dialog.is_none() {
+        app.dialog = Some(dialog);
+    }
+}
+
+fn describe(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => format!("\"{}\"", one.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+        many => format::count(many.len(), "item", "items"),
+    }
+}
+
+fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+    let resp = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        ui.set_width(width);
+        add(ui)
+    });
+    resp.inner && !resp.should_close()
+}
+
+fn buttons(ui: &mut egui::Ui, ok: &str, ok_enabled: bool) -> (bool, bool) {
+    let mut out = (false, false);
+    ui.add_space(8.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        out.0 = ui.add_enabled(ok_enabled, egui::Button::new(RichText::new(ok).strong())).clicked();
+        out.1 = ui.button("Cancel").clicked();
+    });
+    out
+}
+
+fn new_item(app: &mut FerroxApp, ctx: &egui::Context, dir: &std::path::Path, is_dir: bool, name: &mut String) -> bool {
+    modal(ctx, "new-item", 380.0, |ui| {
+        ui.heading(if is_dir { "New folder" } else { "New file" });
+        ui.add_space(6.0);
+        let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+        if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+            r.request_focus();
+        }
+        let path = dir.join(name.trim());
+        // The listed names are enough here: the job itself never replaces anything.
+        let taken = app.pane().entries.iter().any(|e| e.name == name.trim());
+        let problem = match ferrox_core::names::validate(name.trim()) {
+            Err(e) => Some(e.to_string()),
+            Ok(()) if taken => Some("An item with this name already exists".into()),
+            Ok(()) => None,
+        };
+        if let Some(p) = &problem {
+            ui.label(RichText::new(p).color(ui.visuals().error_fg_color).small());
+        }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, "Create", problem.is_none());
+        if (ok || enter) && problem.is_none() {
+            app.queue.push(Cmd::Job(JobSpec::Create { path, dir: is_dir }));
+            return false;
+        }
+        !cancel
+    })
+}
+
+fn bulk_rename(app: &mut FerroxApp, ctx: &egui::Context, paths: &[PathBuf], rule: &mut RenameRule) -> bool {
+    let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+    let taken: std::collections::HashSet<String> = app.pane().entries.iter().map(|e| e.name.clone()).collect();
+    modal(ctx, "bulk-rename", 620.0, |ui| {
+        ui.heading(format!("Rename {} items", names.len()));
+        ui.add_space(6.0);
+        egui::Grid::new("rename-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Find");
+            ui.text_edit_singleline(&mut rule.find);
+            ui.end_row();
+            ui.label("Replace with");
+            ui.text_edit_singleline(&mut rule.replace);
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut rule.case_sensitive, "Match case");
+            ui.end_row();
+            ui.label("Name pattern");
+            ui.add(egui::TextEdit::singleline(&mut rule.template).hint_text("{name}, {n}, {ext}"));
+            ui.end_row();
+            ui.label("Numbering");
+            ui.horizontal(|ui| {
+                ui.label("start");
+                ui.add(egui::DragValue::new(&mut rule.start).range(0..=1_000_000));
+                ui.label("digits");
+                ui.add(egui::DragValue::new(&mut rule.pad).range(1..=8));
+            });
+            ui.end_row();
+            ui.label("Case");
+            ui.horizontal(|ui| {
+                for (label, c) in
+                    [("Keep", CaseChange::Keep), ("lower", CaseChange::Lower), ("UPPER", CaseChange::Upper), ("Title", CaseChange::Title)]
+                {
+                    ui.radio_value(&mut rule.case, c, label);
+                }
+            });
+            ui.end_row();
+        });
+        ui.separator();
+        // Checked against the names listed in the folder; the rename job itself still asks
+        // before replacing anything that appeared since.
+        let plan = rule.plan(&names, |n| taken.contains(n));
+        let problems = plan.iter().filter(|p| p.problem.is_some()).count();
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            egui::Grid::new("rename-preview").striped(true).num_columns(2).show(ui, |ui| {
+                for p in &plan {
+                    ui.label(RichText::new(&p.old).weak());
+                    match &p.problem {
+                        Some(why) => ui.label(RichText::new(format!("{}  — {why}", p.new)).color(ui.visuals().error_fg_color)),
+                        None if p.new == p.old => ui.label(RichText::new(&p.new).weak()),
+                        None => ui.label(RichText::new(&p.new).strong()),
+                    };
+                    ui.end_row();
+                }
+            });
+        });
+        let changes: Vec<(PathBuf, PathBuf)> = paths
+            .iter()
+            .zip(&plan)
+            .filter(|(_, p)| p.problem.is_none() && p.new != p.old)
+            .map(|(path, p)| (path.clone(), path.with_file_name(&p.new)))
+            .collect();
+        let (ok, cancel) = buttons(ui, &format!("Rename {}", changes.len()), problems == 0 && !changes.is_empty());
+        if ok {
+            app.queue.push(Cmd::Job(JobSpec::Transfer { pairs: changes, mode: TransferMode::Move }));
+            return false;
+        }
+        !cancel
+    })
+}
+
+fn confirm(app: &mut FerroxApp, ctx: &egui::Context, title: &str, detail: &str, ok: &str, cmd: Cmd) -> bool {
+    let mut cmd = Some(cmd);
+    modal(ctx, "confirm", 400.0, |ui| {
+        ui.heading(title);
+        ui.label(detail);
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let (yes, no) = buttons(ui, ok, true);
+        if yes || enter {
+            app.queue.push(cmd.take().expect("once"));
+            return false;
+        }
+        !no
+    })
+}
+
+fn conflict(app: &mut FerroxApp, ctx: &egui::Context) {
+    let c = app.jobs.conflicts.front().expect("checked by caller");
+    let name = c.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (src_meta, dst_meta) = (c.source_entry.clone(), c.dest_entry.clone());
+    let both_dirs = dst_meta.as_ref().is_some_and(Entry::is_dir) && src_meta.as_ref().is_some_and(Entry::is_dir);
+    let mut answer = None;
+    let id = egui::Id::unique("conflict-all");
+    let mut for_all = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    egui::Modal::new(egui::Id::unique("conflict")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.heading(format!("\"{name}\" already exists"));
+        ui.label(RichText::new(format!("in {}", c.dest.parent().map(|p| p.display().to_string()).unwrap_or_default())).weak());
+        ui.add_space(6.0);
+        let line = |e: &Option<Entry>| {
+            e.as_ref()
+                .map(|e| {
+                    format!(
+                        "{} · modified {}",
+                        if e.is_dir() { "folder".into() } else { format::size(e.size) },
+                        format::date_full(e.modified_ms)
+                    )
+                })
+                .unwrap_or_default()
+        };
+        egui::Grid::new("conflict-grid").num_columns(2).show(ui, |ui| {
+            ui.label(RichText::new("Existing").strong());
+            ui.label(line(&dst_meta));
+            ui.end_row();
+            ui.label(RichText::new("New").strong());
+            ui.label(line(&src_meta));
+            ui.end_row();
+        });
+        ui.add_space(6.0);
+        ui.checkbox(&mut for_all, "Do this for all conflicts");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button(if both_dirs { "Merge" } else { "Replace" }).clicked() {
+                answer = Some(Resolution::Replace);
+            }
+            if ui.button("Keep both").clicked() {
+                answer = Some(Resolution::KeepBoth);
+            }
+            if ui.button("Skip").clicked() {
+                answer = Some(Resolution::Skip);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(Resolution::Cancel);
+            }
+        });
+    });
+    ctx.data_mut(|d| d.insert_temp(id, for_all));
+    if let Some(a) = answer {
+        let c = app.jobs.conflicts.pop_front().expect("present");
+        c.answer(a, for_all);
+        ctx.data_mut(|d| d.remove::<bool>(id));
+    }
+}
+
+fn properties(ctx: &egui::Context, p: &mut Props) -> bool {
+    p.pump();
+    modal(ctx, "properties", 440.0, |ui| {
+        let single = p.paths.len() == 1;
+        let title = if single {
+            p.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+        } else {
+            format!("{} items", p.paths.len())
+        };
+        ui.heading(title);
+        ui.add_space(6.0);
+        egui::Grid::new("props").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+            let entry = p.info.as_ref().and_then(|i| i.0.as_ref());
+            if single {
+                if let Some(e) = entry {
+                    ui.label("Kind");
+                    ui.label(e.file_kind.label());
+                    ui.end_row();
+                }
+                ui.label("Location");
+                ui.label(p.paths[0].parent().map(|d| d.display().to_string()).unwrap_or_default());
+                ui.end_row();
+                if let Some(Ok(target)) = entry.filter(|e| e.is_symlink()).map(|_| std::fs::read_link(&p.paths[0])) {
+                    ui.label("Link to");
+                    ui.label(target.display().to_string());
+                    ui.end_row();
+                }
+            }
+            ui.label("Size");
+            ui.horizontal(|ui| {
+                let t = p.totals;
+                ui.label(format!("{} ({} bytes)", format::size(t.bytes), t.bytes));
+                if p.counting {
+                    ui.spinner();
+                }
+            });
+            ui.end_row();
+            if p.totals.dirs > 0 || p.totals.files > 1 {
+                ui.label("Contains");
+                ui.label(format!(
+                    "{}, {}",
+                    format::count(p.totals.files as usize, "file", "files"),
+                    format::count(p.totals.dirs as usize, "folder", "folders")
+                ));
+                ui.end_row();
+            }
+            if single {
+                if let Some(e) = entry {
+                    ui.label("Modified");
+                    ui.label(format::date_full(e.modified_ms));
+                    ui.end_row();
+                }
+                if let Some(o) = p.info.as_ref().and_then(|i| i.1.as_ref()) {
+                    ui.label("Owner");
+                    ui.label(format!("{} (group {})", o.user, o.group));
+                    ui.end_row();
+                }
+            }
+        });
+        if single && p.mode_loaded {
+            ui.separator();
+            ui.label(RichText::new("Permissions").strong());
+            let before = p.mode;
+            egui::Grid::new("perm-grid").num_columns(4).show(ui, |ui| {
+                ui.label("");
+                for h in ["Read", "Write", "Execute"] {
+                    ui.label(RichText::new(h).weak());
+                }
+                ui.end_row();
+                for (who, shift) in [("Owner", 6), ("Group", 3), ("Others", 0)] {
+                    ui.label(who);
+                    for bit in [4u32, 2, 1] {
+                        let mask = bit << shift;
+                        let mut on = p.mode & mask != 0;
+                        if ui.checkbox(&mut on, "").changed() {
+                            p.mode = if on { p.mode | mask } else { p.mode & !mask };
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new(format::permissions(p.mode, ' ').trim().to_string()).monospace().weak());
+            if let Some(e) = &p.error {
+                ui.label(RichText::new(e).color(ui.visuals().error_fg_color).small());
+            }
+            if p.mode != before {
+                p.set_mode(ui.ctx(), before);
+            }
+        }
+        ui.add_space(8.0);
+        !ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Close").clicked()).inner
+    })
+}
+
+fn open_with(
+    app: &mut FerroxApp,
+    ctx: &egui::Context,
+    paths: &[PathBuf],
+    apps: &[App],
+    all: &[App],
+    show_all: &mut bool,
+    filter: &mut String,
+) -> bool {
+    modal(ctx, "open-with", 420.0, |ui| {
+        ui.heading("Open with");
+        ui.label(RichText::new(describe(paths)).weak());
+        ui.add_space(4.0);
+        ui.checkbox(show_all, "Show all applications");
+        if *show_all {
+            ui.add(egui::TextEdit::singleline(filter).hint_text("Search applications").desired_width(f32::INFINITY));
+        }
+        let list: Vec<&App> = if *show_all {
+            let f = filter.to_lowercase();
+            all.iter().filter(|a| a.name.to_lowercase().contains(&f)).collect()
+        } else {
+            apps.iter().collect()
+        };
+        let mut chosen = None;
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            if list.is_empty() {
+                ui.label(RichText::new("No applications found").weak());
+            }
+            for (i, a) in list.iter().enumerate() {
+                let label = if i == 0 && !*show_all { format!("{}  (default)", a.name) } else { a.name.clone() };
+                if ui.add(egui::Button::new(label).frame(false).min_size(egui::vec2(ui.available_width(), 26.0))).clicked() {
+                    chosen = Some(a.id.clone());
+                }
+            }
+        });
+        if let Some(id) = chosen {
+            app.queue.push(Cmd::OpenWithApp(id, paths.to_vec()));
+            return false;
+        }
+        !buttons(ui, "", false).1
+    })
+}
+
+fn quick_look(app: &mut FerroxApp, ctx: &egui::Context, p: &mut Preview) -> bool {
+    let screen = ctx.content_rect();
+    let size = egui::vec2(screen.width() * 0.75, screen.height() * 0.78);
+    // Arrows move through the folder while the preview stays open.
+    let step = ctx.input(|i| {
+        if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::ArrowDown) {
+            1
+        } else if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if step != 0 {
+        let pane = app.pane_mut();
+        pane.move_cursor(step, false);
+        if let Some(c) = pane.cursor.clone() {
+            *p = Preview::load(ctx, c, 2048);
+        }
+    }
+    let close_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
+    let entry = p.path.as_ref().and_then(|path| app.pane().find(path)).cloned();
+    let open = modal(ctx, "quick-look", size.x, |ui| {
+        ui.set_height(size.y);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(entry.as_ref().map(|e| e.name.as_str()).unwrap_or("")).strong().size(15.0));
+            if let Some(e) = &entry
+                && !e.is_dir()
+            {
+                ui.label(RichText::new(format::size(e.size)).weak());
+            }
+        });
+        ui.separator();
+        preview::content(ui, p, entry.as_ref());
+        true
+    });
+    open && !close_key
+}
+
+fn palette(app: &mut FerroxApp, ctx: &egui::Context, query: &mut String, selected: &mut usize) -> bool {
+    enum Item {
+        Run(Action),
+        Go(PathBuf),
+    }
+    let q = query.to_lowercase();
+    let mut items: Vec<(String, String, Item)> = Action::ALL
+        .iter()
+        .filter(|a| **a != Action::CommandPalette && fuzzy(&q, a.label()))
+        .map(|a| (a.label().to_string(), a.shortcut_text(), Item::Run(*a)))
+        .collect();
+    let mut places: Vec<(String, PathBuf)> = app.places.user.iter().map(|u| (u.name.to_string(), u.path.clone())).collect();
+    places.extend(
+        app.settings.bookmarks.iter().map(|b| (b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b.clone())),
+    );
+    for (name, path) in places {
+        let label = format!("Go to {name}");
+        if !q.is_empty() && fuzzy(&q, &label) {
+            items.push((label, path.display().to_string(), Item::Go(path)));
+        }
+    }
+    let n = items.len();
+    ctx.input(|i| {
+        if i.key_pressed(Key::ArrowDown) {
+            *selected = (*selected + 1).min(n.saturating_sub(1));
+        }
+        if i.key_pressed(Key::ArrowUp) {
+            *selected = selected.saturating_sub(1);
+        }
+    });
+    *selected = (*selected).min(n.saturating_sub(1));
+    let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+    let mut run = None;
+    let open = modal(ctx, "palette", 520.0, |ui| {
+        let r = ui.add(egui::TextEdit::singleline(query).hint_text("Type a command or a place…").desired_width(f32::INFINITY));
+        r.request_focus();
+        if r.changed() {
+            *selected = 0;
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            for (i, (label, hint, _)) in items.iter().enumerate() {
+                let resp = ui.add(
+                    egui::Button::selectable(i == *selected, label.as_str())
+                        .shortcut_text(hint.as_str())
+                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                );
+                if i == *selected {
+                    resp.scroll_to_me(None);
+                }
+                if resp.clicked() {
+                    run = Some(i);
+                }
+            }
+        });
+        true
+    });
+    if enter && n > 0 {
+        run = Some(*selected);
+    }
+    if let Some(i) = run {
+        match items.swap_remove(i).2 {
+            Item::Run(a) => app.queue.push(Cmd::Run(a)),
+            Item::Go(p) => app.queue.push(Cmd::Go(Location::Dir(p))),
+        }
+        return false;
+    }
+    open
+}
+
+/// Every character of the query appears in order in the text ("nf" matches "New folder").
+fn fuzzy(query: &str, text: &str) -> bool {
+    let mut chars = text.to_lowercase().chars().collect::<Vec<_>>().into_iter();
+    query.chars().filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
+}
+
+fn settings(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
+    let before = app.settings.clone();
+    let s: &mut Settings = &mut app.settings;
+    let open = modal(ctx, "settings", 460.0, |ui| {
+        ui.heading("Settings");
+        ui.add_space(6.0);
+        egui::Grid::new("settings-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.label("Theme");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut s.theme, Theme::System, "System");
+                ui.radio_value(&mut s.theme, Theme::Dark, "Dark");
+                ui.radio_value(&mut s.theme, Theme::Light, "Light");
+            });
+            ui.end_row();
+            ui.label("Accent colour");
+            ui.horizontal(|ui| {
+                ui.color_edit_button_srgb(&mut s.accent);
+                for preset in [[0xF0, 0x6A, 0x2A], [0x3D, 0x84, 0xE6], [0x2E, 0xA0, 0x57], [0xA0, 0x6C, 0xE4], [0xE0, 0x5A, 0x8C]] {
+                    let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    ui.painter().circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(preset[0], preset[1], preset[2]));
+                    if r.clicked() {
+                        s.accent = preset;
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Interface size");
+            ui.add(egui::Slider::new(&mut s.ui_scale, 0.7..=2.0).step_by(0.05));
+            ui.end_row();
+            ui.label("Default view");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut s.view, ViewMode::Details, "Details");
+                ui.radio_value(&mut s.view, ViewMode::Grid, "Grid");
+            });
+            ui.end_row();
+            ui.label("Files");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut s.show_hidden, "Show hidden files");
+                ui.checkbox(&mut s.sort.folders_first, "Folders before files");
+                ui.checkbox(&mut s.single_click_open, "Open items with a single click");
+                ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Trash");
+                ui.checkbox(&mut s.restore_session, "Reopen my tabs at start");
+            });
+            ui.end_row();
+            ui.label("Terminal");
+            ui.add(egui::TextEdit::singleline(&mut s.terminal).hint_text("detect automatically"));
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(format!("Ferrox {} · settings in {}", env!("CARGO_PKG_VERSION"), Settings::default_path().display()))
+                .small()
+                .weak(),
+        );
+        !ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Close").clicked()).inner
+    });
+    if app.settings != before {
+        app.queue.push(Cmd::SettingsChanged);
+    }
+    open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fuzzy;
+
+    #[test]
+    fn fuzzy_matching() {
+        assert!(fuzzy("nf", "New folder"));
+        assert!(fuzzy("", "anything"));
+        assert!(!fuzzy("zz", "New folder"));
+        assert!(fuzzy("show hid", "Show hidden files"));
+    }
+}
