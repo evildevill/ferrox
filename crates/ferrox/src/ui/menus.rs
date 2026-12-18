@@ -65,6 +65,12 @@ pub fn items(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx) {
     action(ui, Action::Trash, q);
     action(ui, Action::DeletePermanently, q);
     ui.separator();
+    if sel.iter().all(|e| e.file_kind == ferrox_core::FileKind::Locked) {
+        action(ui, Action::Unlock, q);
+    } else {
+        action(ui, Action::Lock, q);
+    }
+    ui.separator();
     if single_dir && ui.button("Bookmark").clicked() {
         q.push(Cmd::ToggleBookmark(sel[0].path.clone()));
         ui.close();

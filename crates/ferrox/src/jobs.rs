@@ -50,6 +50,7 @@ impl JobCenter {
         let empty = match &spec {
             JobSpec::Transfer { pairs, .. } => pairs.is_empty(),
             JobSpec::Trash(v) | JobSpec::Restore(v) | JobSpec::Delete(v) => v.is_empty(),
+            JobSpec::Lock { paths, .. } | JobSpec::Unlock { paths, .. } => paths.is_empty(),
             _ => false,
         };
         if empty {
@@ -105,6 +106,7 @@ impl JobCenter {
                 }
             }
             out.touched.extend(outcome.touched);
+            out.created.extend(outcome.created);
             if outcome.cancelled {
                 out.messages.push(format!("{} — cancelled", job.handle.title));
             }

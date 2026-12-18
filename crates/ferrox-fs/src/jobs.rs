@@ -19,6 +19,7 @@ use ferrox_core::undo::Done;
 
 use crate::sys;
 use crate::trash::{Trash, rename_mv};
+use crate::vault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferMode {
@@ -42,6 +43,17 @@ pub enum JobSpec {
     Create {
         path: PathBuf,
         dir: bool,
+    },
+    /// Seal each item under `pin` (see `vault`); `device` also ties it to this computer's key.
+    Lock {
+        paths: Vec<PathBuf>,
+        pin: ferrox_core::pin::Pin,
+        device: bool,
+    },
+    /// Unseal locked files back to what they were.
+    Unlock {
+        paths: Vec<PathBuf>,
+        pin: ferrox_core::pin::Pin,
     },
 }
 
@@ -76,6 +88,8 @@ impl JobSpec {
             JobSpec::EmptyTrash => "Emptying the Trash".into(),
             JobSpec::Create { dir: true, .. } => "Creating a folder".into(),
             JobSpec::Create { dir: false, .. } => "Creating a file".into(),
+            JobSpec::Lock { paths, .. } => format!("Locking {}", n(paths.len())),
+            JobSpec::Unlock { paths, .. } => format!("Unlocking {}", n(paths.len())),
         }
     }
 }
@@ -113,6 +127,8 @@ pub struct Outcome {
     pub cancelled: bool,
     /// Folders whose contents changed, so open views can re-read them without waiting for inotify.
     pub touched: Vec<PathBuf>,
+    /// New items that are not in the undo journal (locked and unlocked items), to select them.
+    pub created: Vec<PathBuf>,
 }
 
 pub enum JobEvent {
@@ -173,6 +189,7 @@ pub fn start(id: u64, spec: JobSpec, wake: impl Fn() + Send + 'static) -> JobHan
         policy: None,
         errors: Vec::new(),
         touched: Vec::new(),
+        created: Vec::new(),
     };
     thread::Builder::new()
         .name(format!("ferrox-job-{id}"))
@@ -183,6 +200,7 @@ pub fn start(id: u64, spec: JobSpec, wake: impl Fn() + Send + 'static) -> JobHan
                 errors: std::mem::take(&mut runner.errors),
                 cancelled: runner.cancelled(),
                 touched: std::mem::take(&mut runner.touched),
+                created: std::mem::take(&mut runner.created),
             };
             let _ = tx.send(JobEvent::Finished(outcome));
             (runner.wake)();
@@ -202,6 +220,7 @@ struct Runner {
     policy: Option<Resolution>,
     errors: Vec<(PathBuf, String)>,
     touched: Vec<PathBuf>,
+    created: Vec<PathBuf>,
 }
 
 impl Runner {
@@ -268,6 +287,53 @@ impl Runner {
                     }
                 }
             }
+            JobSpec::Lock { paths, pin, device } => {
+                self.scan(&paths);
+                let key = if device {
+                    match vault::DeviceKey::load_or_create(&vault::DeviceKey::default_path()) {
+                        Ok(k) => Some(k),
+                        Err(e) => {
+                            self.fail(&vault::DeviceKey::default_path(), e);
+                            return None;
+                        }
+                    }
+                } else {
+                    None
+                };
+                self.seal(paths, |p, ctl| vault::lock(p, &pin, key.as_ref(), ctl));
+                None
+            }
+            JobSpec::Unlock { paths, pin } => {
+                let bytes = paths.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum();
+                self.progress.total_bytes.store(bytes, Ordering::Relaxed);
+                let key = match vault::DeviceKey::load(&vault::DeviceKey::default_path()) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        // Only locks tied to this computer need it; they will say so.
+                        log::warn!("device key: {e}");
+                        None
+                    }
+                };
+                self.seal(paths, |p, ctl| vault::unlock(p, &pin, key.as_ref(), ctl));
+                None
+            }
+        }
+    }
+
+    /// Runs `op` (lock or unlock) on each path, collecting what it made.
+    fn seal(&mut self, paths: Vec<PathBuf>, op: impl Fn(&Path, &vault::Ctl) -> Result<PathBuf, vault::VaultError>) {
+        for p in paths {
+            if self.cancelled() {
+                break;
+            }
+            self.touch(&p);
+            let ctl = vault::Ctl { cancel: &self.cancel, progress: &self.progress.done_bytes };
+            match op(&p, &ctl) {
+                Ok(made) => self.created.push(made),
+                Err(vault::VaultError::Cancelled) => {}
+                Err(e) => self.fail(&p, e),
+            }
+            self.progress.done_items.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -603,6 +669,7 @@ impl Runner {
             policy: Some(Resolution::KeepBoth),
             errors: Vec::new(),
             touched: Vec::new(),
+            created: Vec::new(),
         }
     }
 }
@@ -611,7 +678,7 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn free_name(path: &Path, is_dir: bool) -> PathBuf {
+pub(crate) fn free_name(path: &Path, is_dir: bool) -> PathBuf {
     let parent = path.parent().unwrap_or(Path::new("/"));
     let name = names::unique_name(&file_name(path), is_dir, |n| fs::symlink_metadata(parent.join(n)).is_ok());
     parent.join(name)
@@ -712,5 +779,32 @@ mod tests {
         fs::write(p.join("f"), "1").unwrap();
         run(JobSpec::Delete(vec![p.clone()]), Resolution::Skip);
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn lock_and_unlock_jobs() {
+        use ferrox_core::pin::Pin;
+        let t = TempDir::new("jobs-lock");
+        let d = t.path().join("Private");
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("diary.txt"), "dear diary").unwrap();
+        let pin = || Pin::new("482915").unwrap();
+
+        let o = run(JobSpec::Lock { paths: vec![d.clone()], pin: pin(), device: false }, Resolution::Skip);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        let [locked] = o.created.as_slice() else { panic!("{:?}", o.created) };
+        assert!(!d.exists() && crate::vault::is_locked(locked));
+
+        let o = run(JobSpec::Unlock { paths: vec![locked.clone()], pin: Pin::new("482916").unwrap() }, Resolution::Skip);
+        assert_eq!(o.errors.len(), 1);
+        assert_eq!(o.errors[0].1, "Wrong PIN");
+        assert!(locked.exists());
+
+        let o = run(JobSpec::Unlock { paths: vec![locked.clone()], pin: pin() }, Resolution::Skip);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(o.created, vec![d.clone()]);
+        assert_eq!(fs::read_to_string(d.join("diary.txt")).unwrap(), "dear diary");
+        // The PIN never shows in a job's description.
+        assert!(!format!("{:?}", JobSpec::Unlock { paths: vec![], pin: pin() }).contains("482915"));
     }
 }

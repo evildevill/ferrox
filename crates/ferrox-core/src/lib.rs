@@ -11,6 +11,7 @@ pub mod format;
 pub mod history;
 pub mod kind;
 pub mod names;
+pub mod pin;
 pub mod rename;
 pub mod settings;
 pub mod sort;

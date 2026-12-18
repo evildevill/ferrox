@@ -532,6 +532,11 @@ impl FerroxApp {
                 self.tabs.push(Tab::new(ctx, Location::Dir(d)));
             }
         }
+        // A locked item opens by being unlocked.
+        let (locked, files): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| ferrox_fs::vault::is_locked(p));
+        if !locked.is_empty() {
+            self.dialog = Some(Dialog::unlock(locked));
+        }
         for f in files {
             if let Err(e) = ferrox_fs::launch::open_default(&f) {
                 self.toast(format!("Couldn't open {}: {e}", f.display()));
@@ -686,6 +691,19 @@ impl FerroxApp {
                     return;
                 }
                 self.open(ctx, selection);
+            }
+            Lock | Unlock => {
+                if self.pane().is_trash() {
+                    return;
+                }
+                let (locked, open): (Vec<PathBuf>, Vec<PathBuf>) = selection.into_iter().partition(|p| ferrox_fs::vault::is_locked(p));
+                match action {
+                    Lock if !open.is_empty() => self.dialog = Some(Dialog::lock(open)),
+                    Lock if !locked.is_empty() => self.toast("Already locked"),
+                    Unlock if !locked.is_empty() => self.dialog = Some(Dialog::unlock(locked)),
+                    Unlock if !open.is_empty() => self.toast("Nothing locked is selected"),
+                    _ => {}
+                }
             }
             OpenWith => {
                 if let (Some(db), false) = (self.apps.clone(), selection.is_empty()) {

@@ -18,6 +18,7 @@ pub mod search;
 mod sys;
 pub mod thumbs;
 pub mod trash;
+pub mod vault;
 pub mod watch;
 
 #[cfg(test)]

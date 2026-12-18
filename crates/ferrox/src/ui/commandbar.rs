@@ -16,6 +16,7 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
     let trash = pane.is_trash();
     let has_sel = !pane.selected.is_empty();
     let has_clip = app.clipboard.is_some();
+    let all_locked = has_sel && pane.selected.iter().all(|p| ferrox_fs::vault::is_locked(p));
     let mut q = Vec::new();
 
     ui.horizontal(|ui| {
@@ -45,6 +46,11 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             run(ui, &mut q, Glyph::Delete, Action::Trash, has_sel);
             separator(ui, &p);
             run(ui, &mut q, Glyph::Info, Action::Properties, has_sel);
+            if all_locked {
+                run(ui, &mut q, Glyph::Unlock, Action::Unlock, true);
+            } else {
+                run(ui, &mut q, Glyph::Lock, Action::Lock, has_sel);
+            }
             run(ui, &mut q, Glyph::Terminal, Action::OpenTerminal, true);
         }
         let more = icon_button(ui, Glyph::More, "More", true);

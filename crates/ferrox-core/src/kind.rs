@@ -17,8 +17,13 @@ pub enum FileKind {
     Font,
     Executable,
     DiskImage,
+    /// A file or folder sealed under a PIN (`ferrox_fs::vault`).
+    Locked,
     Other,
 }
+
+/// The extension of locked items.
+pub const LOCKED_EXT: &str = "ferrox-lock";
 
 impl FileKind {
     pub fn from_name(name: &str) -> Self {
@@ -54,6 +59,7 @@ impl FileKind {
             "ttf" | "otf" | "woff" | "woff2" => Font,
             "appimage" | "run" | "bin" | "exe" | "msi" | "flatpakref" | "desktop" => Executable,
             "iso" | "img" | "qcow2" | "vdi" | "vmdk" | "dmg" => DiskImage,
+            LOCKED_EXT => Locked,
             _ => Other,
         }
     }
@@ -76,6 +82,7 @@ impl FileKind {
             Font => "Font",
             Executable => "Program",
             DiskImage => "Disk image",
+            Locked => "Locked item",
             Other => "File",
         }
     }
@@ -102,5 +109,6 @@ mod tests {
         assert_eq!(FileKind::from_name("IMG_001.JPG"), FileKind::Image);
         assert_eq!(FileKind::from_name("README"), FileKind::Other);
         assert_eq!(FileKind::from_name(".bashrc"), FileKind::Other);
+        assert_eq!(FileKind::from_name("Locked-3f9a2c.ferrox-lock"), FileKind::Locked);
     }
 }

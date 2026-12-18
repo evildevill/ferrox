@@ -12,9 +12,13 @@ cargo test --workspace
 |---|---|
 | `ferrox-core` | natural sort (incl. huge numbers), folders-first and column clicks, glob/substring filter, history, size/date/permission formatting, name validation and conflict-free names, bulk-rename rules and conflict detection, `.trashinfo` round trip and tolerant parsing, percent-encoding round trip (non-UTF-8 safe), undo journal, settings round trip, partial files and broken-file quarantine |
 | `ferrox-fs` | listing of files, folders, links and broken links; `/proc/self/mountinfo` parsing (escapes, snaps, network mounts); `RENAME_NOREPLACE` never overwrites; `statvfs`; user names via NSS; the Trash (trash twice under one name, restore never overwrites, erase, refuse to trash the Trash); the job engine (copy tree with links, keep-both, merge-replace without leftovers, paste-in-place makes a copy, move and its undo, folder into itself refused, create never replaces, delete); `.desktop` parsing; `Exec` expansion is injection-safe; MIME lookup with fallbacks; recursive search skips hidden; thumbnail PNG text chunks and the spec's MD5 naming; text preview binary detection; folder totals and chmod |
+| `ferrox-core` (`pin`) / `ferrox-fs` (`vault`) | PIN rules (length, ASCII digits only, repeated digits and runs refused, never printed); lock/unlock round trip of a file (multi-segment) and of a folder with links and empty folders; neither name, content nor tar markers appear in the locked bytes; a wrong PIN changes nothing; a flipped bit, a cut at a segment boundary, a weakened header and a memory-bomb header are all refused with nothing unpacked; device key needed, other device refused, key file mode 600; cancel leaves the original and no partial file; unlock never replaces an existing item; refusals (already locked, home folder, not a locked file); the Lock and Unlock jobs end to end with the real Argon2 costs |
 | `ferrox` | every action listed once and no shortcut bound twice; selection with Ctrl/Shift; filter deselects hidden-away items; type-ahead; address resolution (`~`, relative, `file://`); breadcrumbs; palette fuzzy match |
 
 Tests use their own temporary folders and never touch the user's Trash, settings or files.
+
+`cargo test --release -p ferrox-fs kdf_cost -- --ignored --nocapture` prints how long one PIN guess takes on
+this machine (about 0.8 s here); keep it near a second when changing `KdfParams::DEFAULT`.
 
 ## Visual checks
 
@@ -47,6 +51,7 @@ Run with `FERROX_CONFIG_DIR=$(mktemp -d)` so your own settings stay untouched.
 - [ ] Ctrl+F filter, Enter searches subfolders, Esc returns.
 - [ ] Properties: folder size counts up; toggling a permission changes the file (check with `ls -l`).
 - [ ] Settings: theme, accent, interface size apply immediately and survive a restart; tabs reopen.
+- [ ] Lock a folder with a PIN: `ls -la`, `file`, `strings` and `tar -tf` on the `.ferrox-lock` show nothing of it; a wrong PIN says so and changes nothing; the right PIN brings it back with its dates; "Lock to this computer only" creates `~/.local/share/ferrox/device.key` (mode 600).
 - [ ] Wayland and X11 sessions (`WAYLAND_DISPLAY= ferrox` forces X11/XWayland).
 - [ ] Own title bar: drag the window by the empty title bar, double-click maximises, resize from every edge and corner, the three buttons work; with "Use the system title bar" and a restart, the window manager's bar is used instead.
 - [ ] Change GNOME's accent colour and dark/light style, restart Ferrox: it follows; with "Follow the desktop's accent" off, the chosen colour is used.

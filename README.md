@@ -32,6 +32,10 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
   copies, trashing and new items; name conflicts always ask (replace / keep both / skip, once or for all), and a
   replaced file is only swapped out after its replacement was copied completely.
 - **Trash** — the freedesktop.org Trash shared with every other app: restore, delete for good, empty.
+- **Lock with a PIN** — `Ctrl+Shift+L` seals any file or folder under a 6–8 digit PIN into one encrypted file
+  with a random name: from a terminal (`ls`, `cat`, `strings`, `tar`) nothing of it can be read, not even its
+  name. Argon2id + XChaCha20-Poly1305; optionally tied to this computer's key as well. Open it (or
+  `Ctrl+Shift+U`) to unlock. See [How locking works](#how-locking-works).
 - **Opening** — default app, *Open with…* (from the installed `.desktop` files and your `mimeapps.list`), and a
   terminal in the current folder (`F4`; detects GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, WezTerm, foot…).
 - **Search** — the filter narrows the folder as you type (`*.rs` works); `Enter` searches all subfolders,
@@ -43,10 +47,33 @@ its Trash, thumbnails and "Open with" are the same ones Nautilus, Dolphin and Th
 - **Command palette** — `Ctrl+Shift+P` lists every command with its shortcut, and jumps to places.
 - **Clipboard interop** — copied files are also placed on the system clipboard as paths; paths copied in another
   program (plain or `file://`) paste into Ferrox as files.
-- **Looks** — a Fluent-style window: files on a rounded card with a command bar, tabs in the title bar,
-  a breadcrumb you can click or type into. It follows your desktop's dark/light style and accent colour
-  and uses its font (or your own choices in Settings); icons are drawn, not loaded, so they are crisp at
-  every zoom and need no icon theme. Prefer your window manager's title bar? One switch in Settings.
+- **Looks** — rustyfiles' look on Linux: a translucent window, files on a darker layer with a command bar,
+  tabs in the title bar, Lucide icons coloured by file type, Inal Sans. It follows your desktop's dark/light
+  style and accent colour (or your own choices in Settings). Prefer your window manager's title bar? One
+  switch in Settings.
+
+## How locking works
+
+- **What you see:** the item is replaced by `Locked-xxxxxx.ferrox-lock`, readable by you only. Inside is the
+  item (its name, and for a folder every name, permission and date in it) encrypted as one stream.
+- **The key** comes from the PIN through **Argon2id** (512 MiB of memory, 2 passes, a random salt per
+  item): one guess costs about 0.8 s and half a gigabyte of RAM, which is what makes guessing on GPUs slow.
+- **The encryption** is **XChaCha20-Poly1305** in the STREAM construction over 64 KiB segments: any changed,
+  reordered, missing or cut-off part is detected, and a changed file is refused rather than half-restored.
+- **Nothing is lost on the way:** the original is deleted only after the locked file was written, flushed and
+  read back completely; unlocking unpacks into a private hidden folder and moves the item into place only
+  once everything checked out. A wrong PIN changes nothing. Ferrox also clears cached thumbnails of what it
+  locks.
+- **Lock to this computer only** adds 32 random bytes kept in `~/.local/share/ferrox/device.key` to the key.
+  Without that file a copy of the locked item can't be cracked at all, whatever the PIN; but the item then
+  unlocks only where that file is, so back it up.
+
+**Know the limits.** A PIN has few values. Someone who copies a PIN-only locked file can try them all: a
+strong PC needs about a day for every 6-digit PIN and a few months for every 8-digit one. For what matters
+most, use 8 digits *and* lock to this computer. There is no recovery for a forgotten PIN. Deleting the
+original can't guarantee that its old blocks are gone from an SSD or a copy-on-write file system: full-disk
+encryption covers that. While a folder is unlocked it is an ordinary folder again; lock it again when you
+are done.
 
 ## Install
 

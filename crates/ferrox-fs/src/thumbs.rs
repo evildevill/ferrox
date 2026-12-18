@@ -58,6 +58,15 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<RgbaImage> {
     Some(img)
 }
 
+/// Drops the cached thumbnails of `path` in every size, so a locked picture leaves no preview behind.
+pub fn forget(path: &Path) {
+    let Ok(abs) = std::path::absolute(path) else { return };
+    let uri = file_uri(&abs);
+    for dir in ["normal", "large", "x-large", "xx-large"] {
+        let _ = std::fs::remove_file(cache_path(&uri, dir));
+    }
+}
+
 fn store(path: &Path, img: &RgbaImage, uri: &str, mtime: u64) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;

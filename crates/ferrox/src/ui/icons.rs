@@ -50,6 +50,8 @@ pub enum Glyph {
     Removable,
     Network,
     Star,
+    Lock,
+    Unlock,
     Folder,
     Minimize,
     Maximize,
@@ -116,6 +118,8 @@ fn svg(g: Glyph) -> &'static str {
         Removable => icon!("usb"),
         Network => icon!("globe"),
         Star => icon!("star"),
+        Lock => icon!("lock"),
+        Unlock => icon!("lock-open"),
         Folder => icon!("folder"),
         Minimize => icon!("minus"),
         Maximize => icon!("square"),
@@ -219,6 +223,7 @@ pub fn kind_color(kind: FileKind) -> Color32 {
         Font => 0xBF8B5E,
         Executable => 0x5E5CE6,
         DiskImage => 0x8E9AAF,
+        Locked => 0xE8A317,
         Other => 0x8E8E93,
     };
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -239,6 +244,7 @@ fn kind_glyph(kind: FileKind) -> Glyph {
         Font => Glyph::FileFont,
         Executable => Glyph::FileApp,
         DiskImage => Glyph::FileDisc,
+        Locked => Glyph::Lock,
         Other => Glyph::File,
     }
 }

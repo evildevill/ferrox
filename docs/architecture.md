@@ -27,6 +27,7 @@ nothing in `fs` knows about the window.
 | `trashinfo` | the `.trashinfo` format |
 | `undo` | the undo/redo journal |
 | `settings` | `Settings` with atomic load/save |
+| `pin` | the locking PIN: 6–8 ASCII digits, easy guesses refused, wiped from memory on drop, hidden from `Debug` |
 
 ### ferrox-fs
 | Module | Holds |
@@ -42,6 +43,7 @@ nothing in `fs` knows about the window.
 | `thumbs` | thumbnails, sharing the freedesktop cache (`~/.cache/thumbnails`) with other file managers |
 | `desktop` | the desktop's dark/light preference and accent colour (GNOME settings), read in the background |
 | `props` | recursive folder size, owner names, permission changes |
+| `vault` | locking: Argon2id key, XChaCha20-Poly1305 STREAM over a tar of the item, verify-then-delete, the optional device key |
 
 ### ferrox (the app)
 | Module | Holds |
@@ -95,6 +97,26 @@ font (Inter, Adwaita Sans, Ubuntu Sans, Cantarell) or Noto Sans.
 | Settings, bookmarks, session | `$XDG_CONFIG_HOME/ferrox/settings.toml` (`FERROX_CONFIG_DIR` overrides) |
 | Thumbnails | `$XDG_CACHE_HOME/thumbnails/{normal,large}/<md5(uri)>.png` (shared, freedesktop spec) |
 | Trash | `$XDG_DATA_HOME/Trash/{files,info}` (shared, freedesktop spec) |
+| Device key (only once "Lock to this computer only" was used) | `$XDG_DATA_HOME/ferrox/device.key` (mode 600) |
+
+## Locking
+
+`ferrox_fs::vault` seals an item into `Locked-<random>.ferrox-lock`:
+
+```
+header (73 bytes, plain)   "FERROXLK" · version 1 · flags · Argon2 memory/passes/lanes · salt 16 · device key id 16 · nonce 19
+segments                   XChaCha20-Poly1305 STREAM-BE32, 64 KiB plaintext + 16-byte tag each, header as associated data
+plaintext                  a tar stream of the item (names, modes, dates, links), so nothing about it shows outside
+```
+
+Key: `Argon2id(PIN, salt, secret = device key if tied)`, 32 bytes. Lock writes to a hidden `.part` file
+(mode 600), fsyncs, reads every segment back, renames it into place, and only then deletes the original and
+its thumbnails. Unlock checks the first segment (a wrong PIN fails there, before anything is written),
+unpacks into a hidden 700 folder, authenticates the stream to its last segment, then moves the item into
+place under its own name (or "name (2)") and deletes the locked file. Headers asking for absurd Argon2 costs
+are refused before allocating. The PIN lives in zeroized buffers; egui's undo history of the PIN fields is
+dropped every frame. Locking `/`, the home folder, a mount point or the folder holding the device key is
+refused.
 
 ## Design rules
 1. **One source of truth per concept.** Shortcuts, menu items and palette entries all come from `Action`.

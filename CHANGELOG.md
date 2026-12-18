@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Lock with a PIN** (`Ctrl+Shift+L`, `Ctrl+Shift+U` or open to unlock): any file or folder is sealed under a
+  6–8 digit PIN into one `Locked-xxxxxx.ferrox-lock` file; its name and contents can't be read from a
+  terminal. Argon2id (512 MiB, 2 passes) and XChaCha20-Poly1305 in the STREAM construction; "Lock to this
+  computer only" adds a device key. Repeated digits and runs like 123456 are refused; the original is
+  deleted only after the locked file verified; cached thumbnails of locked files are cleared.
 - New look, modelled on rustyfiles' Fluent design: Ferrox draws its own title bar with the tabs and
   window buttons, the files sit on a rounded card with a command bar (New, cut, copy, paste, rename,
   delete, properties, terminal, sort, view, panes), and the breadcrumb and search sit in rounded fields.

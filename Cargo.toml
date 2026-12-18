@@ -26,6 +26,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 libc = "0.2"
 dirs = "6"
 md-5 = "0.10"
+# Locking: Argon2id derives the key from the PIN, XChaCha20-Poly1305 in the STREAM construction encrypts.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+aead-stream = { version = "0.6", features = ["alloc"] }
+tar = { version = "0.4", default-features = false }
+zeroize = "1"
+getrandom = "0.4"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 

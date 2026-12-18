@@ -57,6 +57,8 @@ pub enum Action {
     QuickLook,
     Bookmark,
     EmptyTrash,
+    Lock,
+    Unlock,
     // App
     CommandPalette,
     Settings,
@@ -122,6 +124,8 @@ impl Action {
         Action::QuickLook,
         Action::Bookmark,
         Action::EmptyTrash,
+        Action::Lock,
+        Action::Unlock,
         Action::CommandPalette,
         Action::Settings,
     ];
@@ -176,6 +180,8 @@ impl Action {
             QuickLook => "Quick look",
             Bookmark => "Bookmark this folder",
             EmptyTrash => "Empty Trash…",
+            Lock => "Lock with PIN…",
+            Unlock => "Unlock…",
             CommandPalette => "Command palette",
             Settings => "Settings",
         }
@@ -232,6 +238,8 @@ impl Action {
             QuickLook => &const { [sc(NONE, Key::Space)] },
             Bookmark => &const { [sc(CTRL, Key::D)] },
             EmptyTrash => &[],
+            Lock => &const { [sc(CTRL_SHIFT, Key::L)] },
+            Unlock => &const { [sc(CTRL_SHIFT, Key::U)] },
             CommandPalette => &const { [sc(CTRL_SHIFT, Key::P), sc(NONE, Key::F1)] },
             Settings => &const { [sc(CTRL, Key::Comma)] },
         }

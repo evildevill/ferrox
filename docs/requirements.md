@@ -44,6 +44,7 @@ Nautilus/Dolphin/Thunar, and rustyfiles users who move to Linux and expect the s
 - **FR-16** New folder, new empty file, rename (`F2`), bulk rename for a multi-selection (find/replace, numbering, case), duplicate.
 - **FR-17** Undo/redo (`Ctrl+Z`/`Ctrl+Y`) for rename, move, trash, new folder, copy.
 - **FR-18** Drag and drop: inside the app (folders, sidebar, other pane; `Ctrl` copies) and files dropped in from other apps.
+- **FR-19** Lock any file or folder with a 6–8 digit PIN so that neither its contents nor its name can be read outside Ferrox (terminal included); unlock with the PIN. Strongest available primitives (Argon2id, XChaCha20-Poly1305), an optional key tied to the computer, no data loss on failure or cancel, and honest guidance on what a short PIN can and can't protect against.
 
 ### Opening
 - **FR-19** Open with the default application; *Open with…* lists the installed applications for the file's type.

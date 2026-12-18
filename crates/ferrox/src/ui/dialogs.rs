@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText};
+use ferrox_core::pin::{self, Pin};
 use ferrox_core::rename::{CaseChange, RenameRule};
 use ferrox_core::{Entry, Location, Settings, Theme, ViewMode, format};
 use ferrox_fs::apps::{App, AppDb};
 use ferrox_fs::jobs::{JobSpec, Resolution, TransferMode};
 use ferrox_fs::props::{Owner, Totals};
+use zeroize::Zeroizing;
 
 use super::preview::{self, Preview};
 use crate::actions::Action;
@@ -28,6 +30,24 @@ pub enum Dialog {
     QuickLook(Preview),
     Palette { query: String, selected: usize },
     Settings,
+    Lock(PinForm),
+    Unlock(PinForm),
+}
+
+/// The PIN typed into the lock and unlock dialogs. Its buffers are made big enough up front, so
+/// typing never moves the digits to new memory and leaves a copy behind; they are wiped on drop.
+pub struct PinForm {
+    paths: Vec<PathBuf>,
+    pin: Zeroizing<String>,
+    again: Zeroizing<String>,
+    device: bool,
+}
+
+impl PinForm {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        let field = || Zeroizing::new(String::with_capacity(64));
+        PinForm { paths, pin: field(), again: field(), device: false }
+    }
 }
 
 impl Dialog {
@@ -59,6 +79,14 @@ impl Dialog {
 
     pub fn palette() -> Self {
         Dialog::Palette { query: String::new(), selected: 0 }
+    }
+
+    pub fn lock(paths: Vec<PathBuf>) -> Self {
+        Dialog::Lock(PinForm::new(paths))
+    }
+
+    pub fn unlock(paths: Vec<PathBuf>) -> Self {
+        Dialog::Unlock(PinForm::new(paths))
     }
 }
 
@@ -184,6 +212,8 @@ pub fn show(app: &mut FerroxApp, ctx: &egui::Context) {
         Dialog::QuickLook(p) => quick_look(app, ctx, p),
         Dialog::Palette { query, selected } => palette(app, ctx, query, selected),
         Dialog::Settings => settings(app, ctx),
+        Dialog::Lock(form) => lock(app, ctx, form),
+        Dialog::Unlock(form) => unlock(app, ctx, form),
     };
     // A dialog may have opened another one (the palette running "Settings").
     if keep && app.dialog.is_none() {
@@ -337,6 +367,97 @@ fn confirm(app: &mut FerroxApp, ctx: &egui::Context, title: &str, detail: &str, 
             return false;
         }
         !no
+    })
+}
+
+// ── lock and unlock ─────────────────────────────────────────────────────────────────────────
+
+/// A masked field that takes digits only. egui keeps an undo history of what a field held: it is
+/// dropped every frame, so the PIN is not kept around in it.
+fn pin_field(ui: &mut egui::Ui, salt: &str, text: &mut String, hint: &str) -> egui::Response {
+    let r = ui.add(
+        egui::TextEdit::singleline(text).id_salt(salt).password(true).char_limit(pin::MAX_LEN).hint_text(hint).desired_width(f32::INFINITY),
+    );
+    text.retain(|c| c.is_ascii_digit());
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), r.id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), r.id);
+    }
+    r
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(ui.visuals().weak_text_color()));
+}
+
+fn lock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
+    modal(ctx, "lock", 440.0, |ui| {
+        ui.heading(format!("Lock {}", describe(&form.paths)));
+        ui.add_space(2.0);
+        hint(
+            ui,
+            "It becomes one encrypted file with a random name. Without the PIN nobody can see what it is or what is inside, in Ferrox or in a terminal.",
+        );
+        ui.add_space(10.0);
+        ui.label("PIN (6 to 8 digits)");
+        let first = pin_field(ui, "lock-pin", &mut form.pin, "••••••");
+        if !first.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+            first.request_focus();
+        }
+        ui.label("Type it again");
+        let second = pin_field(ui, "lock-again", &mut form.again, "••••••");
+        ui.add_space(6.0);
+        ui.checkbox(&mut form.device, "Lock to this computer only");
+        hint(
+            ui,
+            if form.device {
+                "A copy of the file can't be cracked anywhere else. But it unlocks only on this computer, and only while ~/.local/share/ferrox/device.key exists: back that file up, or a reinstall loses the item for good."
+            } else {
+                "It unlocks on any computer with Ferrox and the PIN. Someone with a copy of the file could try every PIN: a strong PC gets through all 6-digit PINs in about a day, all 8-digit ones in a few months. For what matters most, use 8 digits and lock to this computer."
+            },
+        );
+        let checked = Pin::choose(&form.pin, &form.again);
+        // Say what is wrong once both are typed, not while the first is still being typed.
+        if let Err(e) = &checked
+            && form.again.len() >= form.pin.len().max(pin::MIN_LEN)
+        {
+            ui.add_space(4.0);
+            ui.label(RichText::new(e.to_string()).color(ui.visuals().error_fg_color).small());
+        }
+        ui.add_space(6.0);
+        hint(ui, "There is no way to recover a forgotten PIN.");
+        let enter = (first.lost_focus() || second.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, "Lock", checked.is_ok());
+        if (ok || enter)
+            && let Ok(pin) = checked
+        {
+            app.queue.push(Cmd::Job(JobSpec::Lock { paths: form.paths.clone(), pin, device: form.device }));
+            return false;
+        }
+        !cancel
+    })
+}
+
+fn unlock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
+    modal(ctx, "unlock", 380.0, |ui| {
+        ui.heading(format!("Unlock {}", describe(&form.paths)));
+        ui.add_space(2.0);
+        hint(ui, "It is decrypted back to what it was, here in this folder.");
+        ui.add_space(10.0);
+        let field = pin_field(ui, "unlock-pin", &mut form.pin, "PIN");
+        if !field.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+            field.request_focus();
+        }
+        let checked = Pin::new(&form.pin);
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, "Unlock", checked.is_ok());
+        if (ok || enter)
+            && let Ok(pin) = checked
+        {
+            app.queue.push(Cmd::Job(JobSpec::Unlock { paths: form.paths.clone(), pin }));
+            return false;
+        }
+        !cancel
     })
 }
 
