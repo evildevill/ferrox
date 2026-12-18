@@ -3,3 +3,11 @@
 *.swp
 .idea/
 .vscode/
+
+# Built or downloaded packages (the release workflow makes these)
+/dist/
+*.deb
+*.rpm
+*.AppImage
+*.snap
+*.pkg.tar.zst
