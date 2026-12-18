@@ -101,9 +101,9 @@ Download a package from [Releases](https://github.com/evildevill/ferrox/releases
 | Any | `.AppImage` | `chmod +x Ferrox-*.AppImage && ./Ferrox-*.AppImage` |
 | Any | `.tar.gz` | unpack, then `./install.sh` (to `~/.local`, no root) |
 
-The latest release is the stable version; the *development build* pre-release follows every push to `main`.
-Packages are built by [.github/workflows/release.yml](.github/workflows/release.yml): bump the version in
-`Cargo.toml` and push to `main` to publish a new release.
+Every push to `main` publishes a new release, built by [.github/workflows/release.yml](.github/workflows/release.yml):
+its version is one patch above the last (v0.1.4 → v0.1.5). For a minor or major release, raise the version in
+`Cargo.toml` (to 0.2.0, 1.0.0…) before pushing; numbering carries on from there.
 
 ### From source
 

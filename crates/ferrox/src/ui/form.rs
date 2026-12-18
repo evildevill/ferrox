@@ -53,33 +53,37 @@ pub struct Rows<'a> {
 
 impl Rows<'_> {
     /// A row: `label` (and a quieter `detail` under it) on the left, `control` on the right.
+    /// The control is placed first and the text wraps in what is left, so a long detail never
+    /// runs under the control.
     pub fn row<R>(&mut self, label: &str, detail: Option<&str>, control: impl FnOnce(&mut egui::Ui) -> R) -> R {
         self.divider();
         let p = Palette::of(self.ui.ctx());
         let width = self.ui.available_width();
         self.ui
-            .allocate_ui_with_layout(vec2(width, ROW_MIN_H), Layout::left_to_right(Align::Center), |ui| {
+            .allocate_ui_with_layout(vec2(width, ROW_MIN_H), Layout::right_to_left(Align::Center), |ui| {
                 ui.set_min_height(ROW_MIN_H);
                 ui.add_space(PAD_X);
-                match detail {
-                    None => {
-                        ui.label(RichText::new(label).color(p.text));
-                    }
-                    Some(d) => {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add_space(7.0);
-                            ui.label(RichText::new(label).color(p.text));
-                            ui.label(RichText::new(d).size(theme::SMALL).color(p.text3));
-                            ui.add_space(7.0);
-                        });
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let out = control(ui);
+                ui.add_space(16.0);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW_MIN_H), Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(PAD_X);
-                    control(ui)
-                })
-                .inner
+                    match detail {
+                        // Alone, the label sits in the layout itself, centred on the row.
+                        None => {
+                            ui.add(egui::Label::new(RichText::new(label).color(p.text)).wrap());
+                        }
+                        Some(d) => {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add_space(8.0);
+                                ui.add(egui::Label::new(RichText::new(label).color(p.text)).wrap());
+                                ui.add(egui::Label::new(RichText::new(d).size(theme::SMALL).color(p.text3)).wrap());
+                                ui.add_space(8.0);
+                            });
+                        }
+                    }
+                });
+                out
             })
             .inner
     }
@@ -111,11 +115,16 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let p = Palette::of(ui.ctx());
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
     let enabled = ui.is_enabled();
-    let off_track = if p.dark { Color32::from_white_alpha(40) } else { Color32::from_black_alpha(30) };
+    let off_track = if p.dark { Color32::from_white_alpha(46) } else { Color32::from_black_alpha(48) };
     let track = off_track.lerp_to_gamma(p.accent, t);
     let track = if enabled { track } else { track.gamma_multiply(0.5) };
     let radius = CornerRadius::same((size.y / 2.0) as u8);
     ui.painter().rect_filled(rect, radius, track);
+    // Off, a hairline keeps its shape on light cards.
+    if t < 0.5 {
+        let edge = if p.dark { Color32::from_white_alpha(20) } else { Color32::from_black_alpha(22) };
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
     if resp.hovered() && enabled {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border), StrokeKind::Outside);
     }

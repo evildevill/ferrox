@@ -1,9 +1,14 @@
-# Builds Ferrox's installable packages on every push to main and publishes them on GitHub:
+# Builds Ferrox's installable packages and publishes a new release on every push to main.
 #
-#   push to main, version already released  → refresh the "Development build" pre-release (tag `dev`)
-#   push to main, new version in Cargo.toml  → publish release v<version>, tagged at that commit
-#   git push origin v0.2.0                   → publish release v0.2.0 (the tag must match Cargo.toml)
-#   Actions → Release → Run workflow         → build everything as artifacts, publish nothing
+#   push to main                     → release v<next>: one patch above the newest release
+#                                      (v0.1.4 → v0.1.5), or the version in Cargo.toml when that
+#                                      is higher (raise it by hand for v0.2.0, v1.0.0…)
+#   git push origin v0.3.0           → release v0.3.0 exactly
+#   Actions → Release → Run workflow → build everything as artifacts, publish nothing
+#
+# The version is written into the build (packaging/set-version.sh), so `ferrox --version` and the
+# packages carry it; nothing is committed back to main. Runs queue one after another, so two quick
+# pushes get two versions.
 #
 # Packages (x86_64): portable .tar.gz, .deb (Debian, Ubuntu, Mint…), .rpm (Fedora, openSUSE…),
 # AppImage (any distribution), .snap (classic), and an Arch Linux package. All of them carry the
@@ -20,8 +25,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  # Releases are published one at a time, in push order.
+  # One release at a time, in push order: each one sees the tag the one before it made.
+  group: release
   cancel-in-progress: false
 
 env:
@@ -36,18 +41,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Read the version
+      - name: Choose the version
         id: version
         run: |
-          version="$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "ferrox"))')"
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            base="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+            mapfile -t tags < <(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||')
+            version="$(packaging/next-version.sh "$base" "${tags[@]}")"
+          fi
+          packaging/set-version.sh "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Ferrox $version"
-          # A tag must name the version being built, or the release would lie.
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match the version in Cargo.toml (v$version)"
-            exit 1
-          fi
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -151,31 +158,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The whole history and its tags, for the list of changes since the last release.
+          fetch-depth: 0
 
-      - name: Stable release or development build?
-        id: kind
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -eu
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            tag="${GITHUB_REF_NAME}"; kind=stable
-          elif gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
-            # This version is out already: these packages are a development build.
-            tag=dev; kind=dev
-          else
-            tag="v$VERSION"; kind=stable
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "kind=$kind" >> "$GITHUB_OUTPUT"
-          echo "Publishing $kind release $tag"
-
-      - name: Clear the previous development build
-        if: steps.kind.outputs.kind == 'dev'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release delete dev --cleanup-tag --yes || true
       - uses: actions/download-artifact@v8
         with:
           pattern: packages-*
@@ -185,29 +171,30 @@ jobs:
       - name: Checksums and notes
         env:
           VERSION: ${{ needs.build.outputs.version }}
-          KIND: ${{ steps.kind.outputs.kind }}
         run: |
-          set -eu
+          set -euo pipefail
           cd dist
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           cd ..
-          if [ "$KIND" = "dev" ]; then
-            printf '%s\n\n' "Development build of \`main\` at ${GITHUB_SHA::7}, replaced on every push. For a stable version, take the latest release." > release-notes.md
-          else
-            : > release-notes.md
-          fi
-          # This version's section of the changelog (falls back to "Unreleased").
+          : > release-notes.md
+          # This version's section of the changelog, when it has one.
           python3 - "$VERSION" >> release-notes.md <<'PY'
           import re, sys
           text = open("CHANGELOG.md", encoding="utf-8").read()
-          version = sys.argv[1]
-          for heading in (rf"## \[?v?{re.escape(version)}\]?[^\n]*", r"## Unreleased[^\n]*"):
-              m = re.search(rf"^{heading}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-              if m:
-                  print(m.group(1).strip())
-                  break
+          m = re.search(rf"^## \[?v?{re.escape(sys.argv[1])}\]?[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          if m:
+              print(m.group(1).strip() + "\n")
           PY
+          # What changed since the release before this one.
+          prev="$(git tag -l 'v*' --sort=-v:refname | grep -vx "v$VERSION" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [ -n "$prev" ]; then
+            {
+              echo "## Changes since $prev"
+              echo
+              git log --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA"
+            } >> release-notes.md
+          fi
           cat >> release-notes.md <<'MD'
 
           ## Install
@@ -226,11 +213,11 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.kind.outputs.tag }}
+          tag_name: v${{ needs.build.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: ${{ steps.kind.outputs.kind == 'dev' && 'Ferrox development build' || format('Ferrox {0}', needs.build.outputs.version) }}
+          name: Ferrox ${{ needs.build.outputs.version }}
           body_path: release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          prerelease: ${{ steps.kind.outputs.kind == 'dev' || contains(steps.kind.outputs.tag, '-') }}
-          make_latest: ${{ steps.kind.outputs.kind == 'dev' && 'false' || 'true' }}
+          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
+          make_latest: ${{ contains(needs.build.outputs.version, '-') && 'false' || 'true' }}

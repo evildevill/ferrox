@@ -4,6 +4,10 @@
 
 First release.
 
+- Releases: every push to `main` publishes the next version automatically (patch +1, or the version set in
+  `Cargo.toml` when that is higher), with the commits since the last release as its notes.
+- Settings rows: a long description wraps beside its switch instead of running under it, and an off
+  switch keeps a visible edge.
 - **About** in Settings: Ferrox's version and licence, its creator (GitHub, hackerwasii.com, wasii.dev) and
   a link to support its development on Patreon.
 - **Path suggestions**: typing in the location bar lists the matching folders and files of the
