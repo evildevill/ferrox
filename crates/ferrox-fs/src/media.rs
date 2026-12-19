@@ -162,7 +162,7 @@ pub fn waveform(path: &Path, duration: f64, bars: usize) -> Option<Vec<f32>> {
     cmd.arg("-nostdin").arg("-i").arg(input(path)).args(["-map", "0:a:0", "-ac", "1", "-ar", &rate, "-f", "s16le", "pipe:1"]);
     let cap = (WAVEFORM_MAX_SECS as usize + 60) * WAVEFORM_RATE as usize * 2;
     let pcm = capture(&mut cmd, cap)?;
-    let samples: Vec<f32> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+    let samples: Vec<f32> = pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0).collect();
     Some(levels(&samples, bars))
 }
 

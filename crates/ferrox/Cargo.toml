@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage = "https://github.com/evildevill/ferrox"
 publish.workspace = true
 
 [[bin]]

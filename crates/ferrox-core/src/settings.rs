@@ -64,6 +64,14 @@ pub struct Settings {
     /// Empty means "detect" (see `ferrox_fs::launch::terminal`).
     pub terminal: String,
     pub restore_session: bool,
+    /// Look for a newer release on GitHub (at most once a day).
+    pub check_updates: bool,
+    /// When that was last done, in seconds since the epoch.
+    pub update_checked_at: i64,
+    /// A version the user chose to skip: no reminder for it.
+    pub update_skipped: String,
+    /// What opened folders before Ferrox was made the default, to hand them back to.
+    pub previous_file_manager: Option<String>,
     pub bookmarks: Vec<PathBuf>,
     pub session: Vec<SessionTab>,
 }
@@ -92,6 +100,10 @@ impl Default for Settings {
             confirm_trash: false,
             terminal: String::new(),
             restore_session: true,
+            check_updates: true,
+            update_checked_at: 0,
+            update_skipped: String::new(),
+            previous_file_manager: None,
             bookmarks: Vec::new(),
             session: Vec::new(),
         }

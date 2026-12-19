@@ -157,6 +157,7 @@ pub struct FerroxApp {
     pub preview: Preview,
     /// The card shown while the pointer rests on a file.
     pub peek: crate::ui::peek::Peek,
+    pub updater: crate::updater::Updater,
     /// The desktop's accent and dark/light preference, read once in the background.
     pub desktop: DesktopLook,
     pub opened: crate::opened::Opened,
@@ -214,7 +215,12 @@ impl FerroxApp {
 
         let own_frame = !settings.system_titlebar;
         let fonts_from_desktop = settings.desktop_font;
+        let mut updater = crate::updater::Updater::default();
+        if crate::updater::Updater::due(&settings) {
+            updater.check(&ctx, false);
+        }
         FerroxApp {
+            updater,
             settings,
             settings_path,
             tabs,

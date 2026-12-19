@@ -41,7 +41,7 @@ impl Page {
             Page::Files => "How folders are shown and items open.",
             Page::Locked => "Files and folders sealed with a PIN.",
             Page::Advanced => "The terminal and where settings live.",
-            Page::About => "Ferrox, who makes it, and how to support it.",
+            Page::About => "Version, updates and links.",
         }
     }
 
@@ -121,10 +121,16 @@ pub fn show(app: &mut FerroxApp, ctx: &egui::Context) -> bool {
                 match page {
                     Page::Appearance => appearance(ui, &p, s),
                     Page::Window => window(ui, s),
-                    Page::Files => files(ui, s),
+                    Page::Files => files(ui, s, &mut app.queue),
                     Page::Locked => locked(ui, s),
                     Page::Advanced => advanced(ui, &p, s),
-                    Page::About => open_link = about(ui, &p),
+                    Page::About => {
+                        let (link, action) = about(ui, &p, app);
+                        open_link = link;
+                        if let Some(a) = action {
+                            super::update::apply(app, ui.ctx(), a);
+                        }
+                    }
                 }
             });
             let foot = Rect::from_min_max(pos2(inner.min.x, inner.max.y - 32.0), inner.max);
@@ -245,7 +251,7 @@ fn window(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-fn files(ui: &mut egui::Ui, s: &mut Settings) {
+fn files(ui: &mut egui::Ui, s: &mut Settings, queue: &mut Vec<Cmd>) {
     form::group(ui, |rows| {
         rows.row("Default view", None, |ui| {
             form::segmented(ui, &mut s.view, &[(ViewMode::Details, "Details"), (ViewMode::Grid, "Grid")]);
@@ -262,6 +268,107 @@ fn files(ui: &mut egui::Ui, s: &mut Settings) {
         rows.row("Ask before moving to the Trash", None, |ui| form::switch(ui, &mut s.confirm_trash));
         rows.row("Reopen my tabs at start", None, |ui| form::switch(ui, &mut s.restore_session));
     });
+    ui.add_space(14.0);
+    form::group(ui, |rows| default_manager(rows, s, queue));
+}
+
+/// Whether Ferrox opens folders, and the program that does: looked up off the window's thread
+/// (asking `xdg-mime` takes a moment), once each time Settings opens.
+#[derive(Clone)]
+struct Opener {
+    ours: bool,
+    name: String,
+}
+
+fn opener_id() -> egui::Id {
+    egui::Id::unique("settings-default-file-manager")
+}
+
+fn opener(ctx: &egui::Context) -> Option<Opener> {
+    let id = opener_id();
+    if let Some(o) = ctx.data(|d| d.get_temp::<Option<Opener>>(id)).flatten() {
+        return Some(o);
+    }
+    let rx = ctx.data(|d| d.get_temp::<Option<crossbeam_channel::Receiver<Opener>>>(id.with("rx"))).flatten();
+    match rx {
+        Some(rx) => match rx.try_recv() {
+            Ok(o) => {
+                ctx.data_mut(|d| {
+                    d.insert_temp(id, Some(o.clone()));
+                    d.remove_temp::<Option<crossbeam_channel::Receiver<Opener>>>(id.with("rx"));
+                });
+                return Some(o);
+            }
+            Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+        },
+        None => {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                use ferrox_fs::default_app as d;
+                let current = d::current();
+                let ours = d::is_default_id(current.as_deref());
+                let name = current.map(|c| d::display_name(&c)).unwrap_or_default();
+                let _ = tx.send(Opener { ours, name });
+                c.request_repaint();
+            });
+            ctx.data_mut(|d| d.insert_temp(id.with("rx"), Some(rx)));
+        }
+    }
+    None
+}
+
+/// Forgets what was looked up, so it is asked again.
+pub fn forget_opener(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<Option<Opener>>(opener_id()));
+}
+
+fn default_manager(rows: &mut form::Rows<'_>, s: &mut Settings, queue: &mut Vec<Cmd>) {
+    let ctx = rows.ui.ctx().clone();
+    let Some(o) = opener(&ctx) else {
+        rows.row("Default file manager", Some("Checking…"), |ui| ui.add(egui::Spinner::new().size(14.0)));
+        return;
+    };
+    if o.ours {
+        let back = s.previous_file_manager.clone();
+        let label = match &back {
+            Some(id) => format!("Use {} instead", ferrox_fs::default_app::display_name(id)),
+            None => "Stop using Ferrox".to_string(),
+        };
+        let undo = rows.row("Default file manager", Some("Ferrox opens folders: from the desktop, other apps and xdg-open"), |ui| {
+            ui.button(label).clicked()
+        });
+        if undo {
+            match ferrox_fs::default_app::restore(back.as_deref()) {
+                Ok(()) => {
+                    s.previous_file_manager = None;
+                    queue.push(Cmd::Toast("Folders open with your previous file manager again".into()));
+                }
+                Err(e) => queue.push(Cmd::Toast(format!("Couldn't change it: {e}"))),
+            }
+            forget_opener(&ctx);
+        }
+    } else {
+        let detail = if o.name.is_empty() {
+            "Open folders with Ferrox from the desktop, other apps and xdg-open".to_string()
+        } else {
+            format!("Folders open in {} now", o.name)
+        };
+        let make = rows.row("Default file manager", Some(&detail), |ui| ui.add(super::dialogs::primary(ui, "Make default")).clicked());
+        if make {
+            let exe = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(ferrox_fs::update::own_exe);
+            match exe.ok_or_else(|| "can't tell where Ferrox is".to_string()).and_then(|e| ferrox_fs::default_app::make_default(&e)) {
+                Ok(previous) => {
+                    if previous.is_some() {
+                        s.previous_file_manager = previous;
+                    }
+                    queue.push(Cmd::Toast("Ferrox now opens your folders".into()));
+                }
+                Err(e) => queue.push(Cmd::Toast(format!("Couldn't make Ferrox the default: {e}"))),
+            }
+            forget_opener(&ctx);
+        }
+    }
 }
 
 fn locked(ui: &mut egui::Ui, s: &mut Settings) {
@@ -300,167 +407,74 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut Settings) {
 
 // ── about ───────────────────────────────────────────────────────────────────────────────────
 
+const SOURCE: &str = "https://github.com/evildevill/ferrox";
 const GITHUB: &str = "https://github.com/evildevill";
 const WEBSITE: &str = "https://hackerwasii.com";
 const DEV_SITE: &str = "https://wasii.dev";
 const PATREON: &str = "https://www.patreon.com/hackerwasii";
 
-/// The About page; returns the link clicked, if any.
-fn about(ui: &mut egui::Ui, p: &Palette) -> Option<&'static str> {
+/// The About page: the app, its updates and its links, in the plain rows the other pages use.
+/// Returns the link clicked and the update button pressed, if any.
+fn about(ui: &mut egui::Ui, p: &Palette, app: &mut FerroxApp) -> (Option<&'static str>, Option<super::update::Action>) {
     let mut clicked = None;
-    hero(ui, p);
-    ui.add_space(16.0);
+    let mut action = None;
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| {
+        if let Some(tex) = app_icon(ui.ctx()) {
+            ui.add(egui::Image::new(&tex).fit_to_exact_size(vec2(64.0, 64.0)));
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Ferrox").font(theme::strong(20.0)).color(p.text));
+        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(theme::SMALL).color(p.text3));
+    });
+    ui.add_space(14.0);
 
-    // The creator, and where to find them.
-    ui.label(RichText::new("Creator").font(theme::strong(theme::SMALL)).color(p.text2));
-    ui.add_space(4.0);
-    form::card(ui, |ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), Sense::hover());
-        let c = pos2(rect.min.x + 14.0 + 22.0, rect.center().y);
-        ui.painter().circle_filled(c, 22.0, p.accent);
-        ui.painter().circle_stroke(c, 25.0, Stroke::new(1.5, p.accent.gamma_multiply(0.35)));
-        paint_glyph(ui.painter(), Rect::from_center_size(c, vec2(22.0, 22.0)), Glyph::Github, Color32::WHITE);
-        let x = c.x + 36.0;
-        ui.painter().text(pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, "evildevill", theme::strong(15.5), p.text);
-        ui.painter().text(
-            pos2(x, rect.center().y + 11.0),
-            egui::Align2::LEFT_CENTER,
-            "Designs and builds Ferrox",
-            theme::body(theme::SMALL),
-            p.text3,
-        );
-        for (glyph, title, kind, url) in [
-            (Glyph::Github, "github.com/evildevill", "GitHub", GITHUB),
-            (Glyph::Network, "hackerwasii.com", "Website", WEBSITE),
-            (Glyph::Network, "wasii.dev", "Website", DEV_SITE),
+    form::section(ui, "Updates", |rows| {
+        rows.custom(|ui| {
+            ui.set_width(ui.available_width());
+            action = super::update::status(ui, app, false);
+            if app.settings.update_checked_at > 0 && !app.updater.busy() {
+                let when = ferrox_core::format::date(app.settings.update_checked_at * 1000);
+                ui.label(RichText::new(format!("Last checked {}", when.to_lowercase())).size(theme::SMALL).color(p.text3));
+            }
+        });
+        rows.row("Check automatically", Some("Once a day, from Ferrox's releases on GitHub"), |ui| {
+            form::switch(ui, &mut app.settings.check_updates)
+        });
+    });
+    ui.add_space(10.0);
+    form::section(ui, "Links", |rows| {
+        for (label, text, url) in [
+            ("Source code", "github.com/evildevill/ferrox", SOURCE),
+            ("Creator", "github.com/evildevill", GITHUB),
+            ("Website", "hackerwasii.com", WEBSITE),
+            ("Developer", "wasii.dev", DEV_SITE),
+            ("Support Ferrox", "patreon.com/hackerwasii", PATREON),
         ] {
-            if link_row(ui, p, glyph, title, kind, url) {
+            if rows.row(label, None, |ui| link(ui, p, text, url)) {
                 clicked = Some(url);
             }
         }
-        ui.add_space(4.0);
     });
-    ui.add_space(16.0);
-
-    if support(ui, p) {
-        clicked = Some(PATREON);
-    }
-    ui.add_space(14.0);
+    ui.add_space(12.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new("Made with Rust · free and open source under the MIT license").size(theme::SMALL).color(p.text3));
+        ui.label(RichText::new("Free and open source · MIT License · Made with Rust").size(theme::SMALL).color(p.text3));
     });
     ui.add_space(4.0);
-    clicked
+    (clicked, action)
 }
 
-/// The app's icon, name and version on an accent-tinted card with faint rings.
-fn hero(ui: &mut egui::Ui, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 132.0), Sense::hover());
-    let painter = ui.painter();
-    let radius = CornerRadius::same(theme::RADIUS + 4);
-    let base = if p.dark { Color32::from_white_alpha(10) } else { Color32::WHITE };
-    painter.rect_filled(rect, radius, base);
-    painter.rect_filled(rect, radius, p.accent.gamma_multiply(if p.dark { 0.16 } else { 0.09 }));
-    // Rings rising from the right edge (cut by it), clear of the rounded corners and the text.
-    let rc = pos2(rect.max.x + 6.0, rect.center().y);
-    let rings = painter.with_clip_rect(rect.shrink(1.0));
-    for (r, a) in [(22.0, 0.30), (38.0, 0.18), (54.0, 0.10)] {
-        rings.circle_stroke(rc, r, Stroke::new(1.5, p.accent.gamma_multiply(a)));
-    }
-    rings.circle_filled(rc, 9.0, p.accent.gamma_multiply(0.35));
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, p.accent.gamma_multiply(0.25)), egui::StrokeKind::Inside);
-
-    // The icon, lifted by a soft shadow.
-    let icon = Rect::from_min_size(pos2(rect.min.x + 24.0, rect.center().y - 36.0), vec2(72.0, 72.0));
-    let shadow =
-        egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if p.dark { 90 } else { 40 }) };
-    painter.add(shadow.as_shape(icon.shrink(4.0), CornerRadius::same(16)));
-    if let Some(tex) = app_icon(ui.ctx()) {
-        painter.image(tex.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-
-    let x = icon.max.x + 20.0;
-    painter.text(pos2(x, rect.center().y - 24.0), egui::Align2::LEFT_CENTER, "Ferrox", theme::strong(26.0), p.text);
-    painter.text(
-        pos2(x, rect.center().y + 2.0),
-        egui::Align2::LEFT_CENTER,
-        "A fast file manager for Linux that never freezes",
-        theme::body(theme::BODY - 0.5),
-        p.text2,
-    );
-    let mut cx = x;
-    for (i, text) in
-        [format!("Version {}", env!("CARGO_PKG_VERSION")), "MIT License".into(), "Built with Rust".into()].into_iter().enumerate()
-    {
-        let g = painter.layout_no_wrap(text, theme::strong(11.0), if i == 0 { p.accent } else { p.text2 });
-        let chip = Rect::from_min_size(pos2(cx, rect.center().y + 20.0), vec2(g.size().x + 18.0, 22.0));
-        let fill = if i == 0 { p.accent.gamma_multiply(0.16) } else { p.hover };
-        painter.rect_filled(chip, CornerRadius::same(11), fill);
-        painter.galley(pos2(chip.min.x + 9.0, chip.center().y - g.size().y / 2.0), g, p.text);
-        cx = chip.max.x + 6.0;
-    }
-}
-
-/// A link: an icon in a tinted tile, the address, what it is, and an arrow; true when clicked.
-fn link_row(ui: &mut egui::Ui, p: &Palette, glyph: Glyph, title: &str, kind: &str, url: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+/// A quiet link: its text and an arrow, in the accent on hover. True when clicked.
+fn link(ui: &mut egui::Ui, p: &Palette, text: &str, url: &str) -> bool {
+    let font = theme::body(theme::SMALL + 0.5);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text2);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
-    let painter = ui.painter();
-    let row = rect.shrink2(vec2(6.0, 2.0));
-    if resp.hovered() {
-        painter.rect_filled(row, CornerRadius::same(theme::RADIUS_SM), if resp.is_pointer_button_down_on() { p.pressed } else { p.hover });
-    }
-    painter.hline((rect.min.x + 14.0)..=(rect.max.x - 14.0), rect.min.y, Stroke::new(1.0, p.divider));
-    let tile = Rect::from_center_size(pos2(rect.min.x + 14.0 + 16.0, rect.center().y), vec2(32.0, 32.0));
-    painter.rect_filled(tile, CornerRadius::same(8), p.accent.gamma_multiply(0.14));
-    paint_glyph(painter, tile.shrink(8.0), glyph, p.accent);
-    let x = tile.max.x + 12.0;
-    painter.text(pos2(x, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, title, theme::body(theme::BODY), p.text);
-    painter.text(pos2(x, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, kind, theme::body(theme::SMALL - 0.5), p.text3);
-    let arrow = Rect::from_center_size(pos2(rect.max.x - 28.0, rect.center().y), vec2(15.0, 15.0));
-    paint_glyph(painter, arrow, Glyph::ExternalLink, if resp.hovered() { p.accent } else { p.text3 });
+    let color = if resp.hovered() { p.accent } else { p.text2 };
+    ui.painter().galley_with_override_text_color(pos2(rect.min.x, rect.center().y - galley.size().y / 2.0), galley, color);
+    let arrow = Rect::from_center_size(pos2(rect.max.x - 6.0, rect.center().y), vec2(12.0, 12.0));
+    paint_glyph(ui.painter(), arrow, Glyph::ExternalLink, if resp.hovered() { p.accent } else { p.text3 });
     resp.clicked()
-}
-
-/// The support card: a warm note and the Patreon button; true when the button is clicked.
-fn support(ui: &mut egui::Ui, p: &Palette) -> bool {
-    let warm = Color32::from_rgb(0xF9, 0x68, 0x54); // Patreon's coral
-    let mut clicked = false;
-    egui::Frame::new()
-        .fill(warm.gamma_multiply(if p.dark { 0.14 } else { 0.08 }))
-        .stroke(Stroke::new(1.0, warm.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (badge, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                ui.painter().circle_filled(badge.center(), 20.0, warm.gamma_multiply(0.18));
-                paint_glyph(ui.painter(), badge.shrink(10.0), Glyph::Heart, warm);
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new("Support Ferrox").font(theme::strong(15.0)).color(p.text));
-                    ui.label(
-                        RichText::new("Ferrox is free. If it makes your day a little easier, you can back its development on Patreon.")
-                            .size(theme::SMALL + 0.5)
-                            .color(p.text2),
-                    );
-                });
-            });
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ink = Color32::WHITE;
-                let button = egui::Button::new(RichText::new("Support on Patreon").color(ink).strong())
-                    .fill(warm)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                    .min_size(vec2(170.0, 32.0));
-                let r = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(PATREON);
-                clicked = r.clicked();
-            });
-        });
-    clicked
 }
 
 /// Ferrox's icon as a texture, made once.

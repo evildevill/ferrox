@@ -12,6 +12,7 @@ mod opened;
 mod pane;
 mod shot;
 mod ui;
+mod updater;
 mod worker;
 
 use std::path::PathBuf;

@@ -129,11 +129,24 @@ Download a package from [Releases](https://github.com/evildevill/ferrox/releases
 | Any | `.AppImage` | `chmod +x Ferrox-*.AppImage && ./Ferrox-*.AppImage` |
 | Any | `.tar.gz` | unpack, then `./install.sh` (to `~/.local`, no root) |
 
-Make it the default file manager, for folders opened from other apps and "Show in folder":
+To open your folders with Ferrox (from the desktop, other apps and `xdg-open`), press **Make default** in
+*Settings → Files*. It works on GNOME, KDE, Xfce, Cinnamon, MATE and others, and the same row hands folders back
+to your previous file manager. From a terminal:
 
 ```sh
 xdg-mime default io.github.ferrox.Ferrox.desktop inode/directory
 ```
+
+Apps that ask the desktop to "show a file in its folder" (a browser's downloads, for one) still use the desktop's
+own file manager for now.
+
+### Updates
+
+Ferrox looks for a new release on GitHub once a day and offers it in a small card. **Download** fetches the
+package that matches how you installed it (`.deb`, `.rpm`, Arch package, snap, AppImage or tarball) and checks
+it against the release's `SHA256SUMS`. **Install and restart** asks for your password through the desktop, as
+its software centre does. An AppImage replaces itself, with no password. Turn the daily check off, or check by
+hand, in *Settings → About*. The check sends GitHub nothing but Ferrox's version.
 
 ### From source
 
@@ -188,6 +201,7 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 | Variable | Effect |
 |---|---|
 | `FERROX_CONFIG_DIR` | Keep settings in another folder (portable use, testing) |
+| `FERROX_NO_UPDATE_CHECK=1` | Never look for updates on its own (for packagers and managed machines) |
 | `FERROX_SCREENSHOT=out.png` | Save a screenshot of the window once it has settled, then quit |
 | `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` | Run these actions before that screenshot |
 | `FERROX_SCREENSHOT_INPUT="key@ctrl+L; type@~/Music"` | Play input before that screenshot ([docs/testing.md](docs/testing.md)) |

@@ -93,6 +93,14 @@ pub fn device_of(path: &Path) -> Option<u64> {
     std::fs::symlink_metadata(path).ok().map(|m| m.dev())
 }
 
+/// Whether this user may create files in `dir` (permissions, ACLs and read-only mounts included).
+pub fn writable(dir: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `c` is a valid NUL-terminated path that lives across the call.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 /// Makes the child `cmd` starts receive SIGKILL when the thread that started it ends, so a player
 /// never outlives Ferrox, even after a crash. Start such children from the UI thread, which lives
 /// as long as the program.

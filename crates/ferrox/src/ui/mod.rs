@@ -30,6 +30,7 @@ mod status;
 mod tabs;
 pub mod theme;
 mod toolbar;
+pub mod update;
 mod window;
 
 use eframe::egui::{self, Frame, Margin};
@@ -71,6 +72,7 @@ pub fn draw(app: &mut FerroxApp, ui: &mut egui::Ui) {
         .show(ui, |ui| card(app, ui, &p));
 
     dnd::ghost(ui.ctx());
+    update::tick(app, ui.ctx());
     peek::show(app, ui.ctx());
     dialogs::show(app, ui.ctx());
     toasts(app, ui.ctx(), &p);

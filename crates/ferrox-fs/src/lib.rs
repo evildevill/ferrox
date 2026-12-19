@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+pub mod default_app;
 pub mod desktop;
 pub mod devices;
 pub mod jobs;
@@ -22,6 +23,7 @@ mod sys;
 pub mod thumbnailers;
 pub mod thumbs;
 pub mod trash;
+pub mod update;
 pub mod vault;
 pub mod watch;
 

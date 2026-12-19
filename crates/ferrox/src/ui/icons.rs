@@ -53,12 +53,10 @@ pub enum Glyph {
     Phone,
     Camera,
     Star,
-    Github,
     Sun,
     Moon,
     Volume,
     Muted,
-    Heart,
     ExternalLink,
     Lock,
     Unlock,
@@ -121,12 +119,10 @@ fn svg(g: Glyph) -> &'static str {
         Rename => icon!("text-cursor-input"),
         Delete | Trash => icon!("trash"),
         Info => icon!("info"),
-        Github => icon!("github"),
         Sun => icon!("sun"),
         Moon => icon!("moon"),
         Volume => icon!("volume-2"),
         Muted => icon!("volume-x"),
-        Heart => icon!("heart"),
         ExternalLink => icon!("arrow-up-right"),
         Sort => icon!("arrow-up-down"),
         ViewGrid => icon!("layout-grid"),
@@ -458,18 +454,9 @@ mod tests {
                 assert!(tree.is_ok(), "{} does not parse", path.display());
             }
         }
-        for glyph in [
-            Glyph::Folder,
-            Glyph::FileImage,
-            Glyph::Settings,
-            Glyph::Github,
-            Glyph::Heart,
-            Glyph::ExternalLink,
-            Glyph::Sun,
-            Glyph::Moon,
-            Glyph::Volume,
-            Glyph::Muted,
-        ] {
+        for glyph in
+            [Glyph::Folder, Glyph::FileImage, Glyph::Settings, Glyph::ExternalLink, Glyph::Sun, Glyph::Moon, Glyph::Volume, Glyph::Muted]
+        {
             for style in [Style::Outline, Style::Filled, Style::Solid] {
                 let image = rasterize(glyph, style, 48).unwrap();
                 assert!(image.pixels().iter().any(|p| p.a() > 0), "{glyph:?} renders blank");

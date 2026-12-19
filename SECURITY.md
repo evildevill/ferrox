@@ -45,6 +45,8 @@ Reports we especially want:
   run a command, write outside the folder it should, or overwrite a file without asking.
 - **Running other programs:** injection through *Open with*, the terminal launcher, or the thumbnailers Ferrox
   runs for previews.
+- **Updates** (`ferrox-fs/src/update.rs`): installing a package that isn't the release's (the download is
+  checked against the release's `SHA256SUMS` over HTTPS), or making the update check send anything about you.
 - **Privacy:** thumbnails, logs or the Trash keeping traces of locked items.
 
 Not vulnerabilities on their own, because they are documented limits:

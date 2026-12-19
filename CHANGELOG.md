@@ -21,6 +21,13 @@ First release.
   the box touches; `Ctrl` or `Shift` adds to the selection. The view scrolls when the box reaches
   its edge, and so it does while dragging files.
 - The window title is the folder's name, and a drive's tooltip no longer shows device paths.
+- **Updates**: Ferrox looks for a newer release once a day (off in *Settings → About*) and offers it in a
+  corner card. It downloads the package that matches the install (`.deb`, `.rpm`, Arch, snap, AppImage or
+  tarball), checks it against `SHA256SUMS`, installs it through `pkexec` (an AppImage replaces itself) and
+  restarts. You can choose Later or Skip this version.
+- **Default file manager**: *Settings → Files* makes Ferrox open folders (from the desktop, other apps and
+  `xdg-open`) and hands them back to the previous file manager on request.
+- **A plainer About page**: the icon, the version, updates and links, in the same rows as the other pages.
 - **Faster with big selections**: the status line counts a selection again only when it changes,
   so dragging or box-selecting in a folder of 100,000 files keeps a frame under 7 ms.
 - **Highlighted code in the preview pane**, with the language named.
