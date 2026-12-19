@@ -62,6 +62,8 @@ pub enum Cmd {
     Properties(Vec<PathBuf>),
     /// Answer "Show in folder" for other apps (Ferrox was made the default), or stop.
     ShowInFolderService(bool),
+    /// Ask for this archive's password, then read it again.
+    AskArchivePassword(PathBuf),
     /// Open a device, mounting it first if needed (in a new tab with `new_tab`).
     OpenDevice {
         device: Device,
@@ -162,6 +164,8 @@ pub struct FerroxApp {
     pub updater: crate::updater::Updater,
     /// "Show in folder" for other apps.
     show_in_folder: crate::bus::ShowInFolder,
+    /// Where a file taken out of an archive for Quick Look lands (it is shown, not opened).
+    look_from_archive: Option<PathBuf>,
     /// The desktop's accent and dark/light preference, read once in the background.
     pub desktop: DesktopLook,
     pub opened: crate::opened::Opened,
@@ -227,6 +231,7 @@ impl FerroxApp {
         show_in_folder.start(&ctx);
         let mut app = FerroxApp {
             show_in_folder,
+            look_from_archive: None,
             updater,
             settings,
             settings_path,
@@ -366,8 +371,12 @@ impl FerroxApp {
             .tabs
             .iter()
             .filter_map(|t| {
-                let left = on_disk(t.panes[0].dir()?)?;
-                let right = t.panes.get(1).and_then(|p| p.dir()).and_then(on_disk);
+                // A pane inside an archive comes back in the archive's folder.
+                fn place(p: &Pane) -> Option<&Path> {
+                    p.dir().or_else(|| p.archive().and_then(|(f, _)| f.parent()))
+                }
+                let left = on_disk(place(&t.panes[0])?)?;
+                let right = t.panes.get(1).and_then(place).and_then(on_disk);
                 Some(ferrox_core::settings::SessionTab { left, right })
             })
             .collect();
@@ -438,6 +447,19 @@ impl FerroxApp {
             self.toast(m);
         }
         self.changed_dirs.extend(finished.touched);
+        for f in finished.open {
+            if self.look_from_archive.as_ref().is_some_and(|d| f.starts_with(d)) {
+                self.look_from_archive = None;
+                self.dialog = Some(Dialog::quick_look(ctx, f));
+                continue;
+            }
+            if let Err(e) = ferrox_fs::launch::open_default(&f) {
+                self.toast(format!("Couldn't open {}: {e}", f.display()));
+            }
+        }
+        if let Some(ask) = finished.passwords.into_iter().next() {
+            self.dialog = Some(Dialog::archive_password(ask.archive, ask.wrong, Some(ask.retry)));
+        }
         if !finished.created.is_empty() {
             let pane = self.pane_mut();
             if let Some(dir) = pane.dir().map(Path::to_path_buf) {
@@ -474,6 +496,8 @@ impl FerroxApp {
                         let hit = match &pane.location {
                             Location::Dir(d) => dirs.contains(d),
                             Location::Trash => dirs.contains(&trash_files),
+                            // The archive changed (or went): read it again.
+                            Location::Archive { file, .. } => file.parent().is_some_and(|p| dirs.contains(p)),
                         };
                         if hit {
                             pane.refresh(ctx);
@@ -487,7 +511,14 @@ impl FerroxApp {
 
         // Watch exactly the folders on screen.
         if let Some(w) = &mut self.watcher {
-            let mut dirs: Vec<PathBuf> = self.tabs[self.active_tab].panes.iter().filter_map(|p| p.dir().map(Path::to_path_buf)).collect();
+            let mut dirs: Vec<PathBuf> = self.tabs[self.active_tab]
+                .panes
+                .iter()
+                .filter_map(|p| match &p.location {
+                    Location::Archive { file, .. } => file.parent().map(Path::to_path_buf),
+                    _ => p.dir().map(Path::to_path_buf),
+                })
+                .collect();
             if self.tabs[self.active_tab].panes.iter().any(Pane::is_trash) {
                 dirs.push(ferrox_fs::trash::Trash::home().files_dir());
             }
@@ -604,6 +635,12 @@ impl FerroxApp {
                     self.toast(format!("Couldn't start {}: {e}", app.name));
                 }
             }
+            // Out of an archive (dragged, pasted, copied to the other pane): extracted.
+            Cmd::Transfer { sources, dest, .. } if sources.first().is_some_and(|s| ferrox_fs::archive::split(s).is_some()) => {
+                for spec in extract_jobs(&sources, &dest) {
+                    self.jobs.start(ctx, spec, Origin::User);
+                }
+            }
             Cmd::Transfer { sources, dest, mode } => {
                 let sources: Vec<PathBuf> =
                     sources.into_iter().filter(|s| mode == TransferMode::Copy || s.parent() != Some(dest.as_path())).collect();
@@ -653,7 +690,11 @@ impl FerroxApp {
             Cmd::Job(JobSpec::Trash(paths)) if paths.iter().any(|p| ferrox_fs::devices::is_gvfs_path(p)) => {
                 self.dialog = Some(Dialog::ConfirmDelete(paths));
             }
+            Cmd::Job(JobSpec::Trash(paths) | JobSpec::Delete(paths)) if paths.iter().any(|p| ferrox_fs::archive::split(p).is_some()) => {
+                self.toast(READ_ONLY);
+            }
             Cmd::Job(spec) => self.jobs.start(ctx, spec, Origin::User),
+            Cmd::AskArchivePassword(file) => self.dialog = Some(Dialog::archive_password(file, false, None)),
             Cmd::Toast(t) => self.toast(t),
             Cmd::SetSort(sort) => {
                 self.settings.sort = sort;
@@ -891,9 +932,26 @@ impl FerroxApp {
 
     /// Opens folders here (one) or files with their default app.
     fn open(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        if self.pane().archive().is_some() {
+            self.open_in_archive(ctx, paths, false);
+            return;
+        }
         // What we listed already knows which items are folders; only unknown paths are asked.
         let is_dir = |p: &PathBuf| self.pane().find(p).map(|e| e.is_dir()).unwrap_or_else(|| p.is_dir());
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(is_dir);
+        // Archives open like folders.
+        let browse = self.settings.open_archives;
+        let (archives, files): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
+            browse && p.file_name().and_then(|n| n.to_str()).is_some_and(ferrox_fs::archive::is_archive) && !ferrox_fs::vault::is_locked(p)
+        });
+        for (i, a) in archives.into_iter().enumerate() {
+            let loc = Location::Archive { file: a, inner: String::new() };
+            if i == 0 && dirs.is_empty() {
+                self.pane_mut().navigate(ctx, loc);
+            } else {
+                self.tabs.push(Tab::new(ctx, loc));
+            }
+        }
         if let [dir] = dirs.as_slice() {
             self.pane_mut().navigate(ctx, Location::Dir(dir.clone()));
         } else {
@@ -914,6 +972,64 @@ impl FerroxApp {
             if let Err(e) = ferrox_fs::launch::open_default(&f) {
                 self.toast(format!("Couldn't open {}: {e}", f.display()));
             }
+        }
+    }
+
+    /// Opens items listed inside an archive: a folder is browsed; files are taken out into a
+    /// private folder and opened from there (or, with `look`, shown in Quick Look).
+    fn open_in_archive(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, look: bool) {
+        let Some((file, inner)) = self.pane().archive().map(|(f, i)| (f.to_path_buf(), i.to_string())) else { return };
+        let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| self.pane().find(p).is_some_and(|e| e.is_dir()));
+        if let ([d], false) = (dirs.as_slice(), look) {
+            if let Some(member) = self.pane().member(d) {
+                self.pane_mut().navigate(ctx, Location::Archive { file, inner: member });
+            }
+            return;
+        }
+        let members: Vec<String> = files.iter().filter_map(|p| self.pane().member(p)).collect();
+        if members.is_empty() {
+            return;
+        }
+        match ferrox_fs::archive::open_dir() {
+            Ok(dest) => {
+                if look {
+                    self.look_from_archive = Some(dest.clone());
+                }
+                let selection = ferrox_fs::archive::Selection { members: Some(members), base: inner };
+                let place = ferrox_fs::archive::Place::Plain;
+                self.jobs.start(ctx, JobSpec::Extract { archive: file, selection, dest, place, open: true }, Origin::User);
+            }
+            Err(e) => self.toast(format!("Couldn't open it: {e}")),
+        }
+    }
+
+    /// Extract Here: the selected archives next to themselves; inside an archive, the selected
+    /// items (or the folder shown) next to the archive.
+    fn extract_here(&mut self, ctx: &egui::Context, selection: Vec<PathBuf>) {
+        use ferrox_fs::archive::{Place, Selection};
+        if let Some((file, inner)) = self.pane().archive().map(|(f, i)| (f.to_path_buf(), i.to_string())) {
+            let Some(dest) = file.parent().map(Path::to_path_buf) else { return };
+            let members: Vec<String> = selection.iter().filter_map(|p| self.pane().member(p)).collect();
+            let (selection, place) = match (members.is_empty(), inner.is_empty()) {
+                (false, _) => (Selection { members: Some(members), base: inner }, Place::Plain),
+                (true, true) => (Selection::default(), Place::Smart),
+                (true, false) => {
+                    let base = inner.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+                    (Selection { members: Some(vec![inner]), base }, Place::Plain)
+                }
+            };
+            self.jobs.start(ctx, JobSpec::Extract { archive: file, selection, dest, place, open: false }, Origin::User);
+            return;
+        }
+        let archives: Vec<PathBuf> =
+            selection.into_iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(ferrox_fs::archive::is_archive)).collect();
+        if archives.is_empty() {
+            self.toast("Select an archive to extract");
+        }
+        for a in archives {
+            let Some(dest) = a.parent().map(Path::to_path_buf) else { continue };
+            let spec = JobSpec::Extract { archive: a, selection: Selection::default(), dest, place: Place::Smart, open: false };
+            self.jobs.start(ctx, spec, Origin::User);
         }
     }
 
@@ -965,7 +1081,28 @@ impl FerroxApp {
     fn run_action(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
         let selection = self.pane().selected_paths();
+        let changes = matches!(
+            action,
+            Cut | Paste | Rename | Duplicate | Trash | DeletePermanently | NewFolder | NewFile | Lock | Unlock | MoveToOtherPane | Compress
+        );
+        if changes && self.pane().archive().is_some() {
+            self.toast(READ_ONLY);
+            return;
+        }
+        // These read the items from the disk: an archive's must be taken out first.
+        if matches!(action, OpenWith | Properties | OpenTerminal) && self.pane().archive().is_some() {
+            self.toast("Extract it first: archives are read-only");
+            return;
+        }
         match action {
+            Compress => {
+                if let (Some(dir), false) = (self.pane().dir().map(Path::to_path_buf), selection.is_empty()) {
+                    self.dialog = Some(Dialog::compress(selection, dir, &self.settings.compress_format));
+                } else {
+                    self.toast("Select what to compress");
+                }
+            }
+            ExtractHere => self.extract_here(ctx, selection),
             NewTab => {
                 let loc = self.pane().location.clone();
                 self.tabs.insert(self.active_tab + 1, Tab::new(ctx, loc));
@@ -1182,7 +1319,12 @@ impl FerroxApp {
                     self.pane_mut().select_only(path.clone());
                 }
                 if let Some(path) = hovered.or_else(|| self.pane().cursor.clone()).or_else(|| selection.first().cloned()) {
-                    self.dialog = Some(Dialog::quick_look(ctx, path));
+                    if self.pane().archive().is_some() {
+                        // Taken out first; shown when it is (a moment for most files).
+                        self.open_in_archive(ctx, vec![path], true);
+                    } else {
+                        self.dialog = Some(Dialog::quick_look(ctx, path));
+                    }
                 }
             }
             Bookmark => {
@@ -1257,6 +1399,31 @@ impl eframe::App for FerroxApp {
         }
         self.screenshot_hook(&ctx);
     }
+}
+
+/// Said when something would change an archive.
+const READ_ONLY: &str = "Archives are read-only here. Drag items out, or use Extract Here.";
+
+/// Items dragged or pasted out of archives: one extraction per archive, the items landing as
+/// they are (without the folders above them in the archive).
+fn extract_jobs(sources: &[PathBuf], dest: &Path) -> Vec<JobSpec> {
+    use ferrox_fs::archive::{Place, Selection, split};
+    let mut by_archive: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for s in sources {
+        let Some((archive, member)) = split(s) else { continue };
+        match by_archive.iter_mut().find(|(a, _)| *a == archive) {
+            Some((_, m)) => m.push(member),
+            None => by_archive.push((archive, vec![member])),
+        }
+    }
+    by_archive
+        .into_iter()
+        .map(|(archive, members)| {
+            let base = members[0].rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+            let selection = Selection { members: Some(members), base };
+            JobSpec::Extract { archive, selection, dest: dest.to_path_buf(), place: Place::Plain, open: false }
+        })
+        .collect()
 }
 
 pub fn home() -> PathBuf {

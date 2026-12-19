@@ -97,6 +97,10 @@ pub fn mode(ctx: &egui::Context, sources: &[PathBuf], dest: &Path) -> Result<Tra
     if sources.iter().any(|s| dest.starts_with(s)) {
         return Err("Can't put a folder inside itself");
     }
+    // Out of an archive, items are always copies (extracted); the archive stays as it is.
+    if ferrox_fs::archive::split(first).is_some() {
+        return Ok(TransferMode::Copy);
+    }
     let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
     let mode = if ctrl {
         TransferMode::Copy

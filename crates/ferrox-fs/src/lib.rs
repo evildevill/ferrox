@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+pub mod archive;
 pub mod default_app;
 pub mod desktop;
 pub mod devices;

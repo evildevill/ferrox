@@ -28,6 +28,7 @@ pub fn glyph(a: Action) -> Option<Glyph> {
         CopyPath => Glyph::Link,
         Rename => Glyph::Rename,
         Duplicate => Glyph::DuplicateItem,
+        Compress | ExtractHere => Glyph::FileArchive,
         Trash | DeletePermanently | EmptyTrash => Glyph::Delete,
         NewFolder => Glyph::NewFolder,
         NewFile => Glyph::NewFile,
@@ -132,6 +133,20 @@ pub fn items(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx) {
         return;
     }
     let single_dir = matches!(sel.as_slice(), [e] if e.is_dir());
+    if pane.archive().is_some() {
+        // Read-only: open, look, take out.
+        action(ui, Action::Open, q);
+        action(ui, Action::QuickLook, q);
+        separator(ui);
+        action(ui, Action::ExtractHere, q);
+        action(ui, Action::Copy, q);
+        if v.dual {
+            action(ui, Action::CopyToOtherPane, q);
+        }
+        action(ui, Action::CopyPath, q);
+        return;
+    }
+    let archives = !sel.is_empty() && sel.iter().all(|e| !e.is_dir() && ferrox_fs::archive::is_archive(&e.name));
     action(ui, Action::Open, q);
     if single_dir {
         command(ui, Some(Glyph::NewTab), "Open in new tab", Cmd::OpenInNewTab(sel[0].path.clone()), q);
@@ -139,6 +154,9 @@ pub fn items(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx) {
         action(ui, Action::OpenWith, q);
     }
     action(ui, Action::QuickLook, q);
+    if archives {
+        action(ui, Action::ExtractHere, q);
+    }
     separator(ui);
     action(ui, Action::Cut, q);
     action(ui, Action::Copy, q);
@@ -156,6 +174,7 @@ pub fn items(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx) {
     action(ui, Action::Trash, q);
     action(ui, Action::DeletePermanently, q);
     separator(ui);
+    action(ui, Action::Compress, q);
     if sel.iter().all(|e| e.file_kind == ferrox_core::FileKind::Locked) {
         action(ui, Action::Unlock, q);
     } else {
@@ -174,6 +193,11 @@ pub fn background(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx) {
     let q = &mut *v.queue;
     if pane.is_trash() {
         action(ui, Action::EmptyTrash, q);
+        return;
+    }
+    if pane.archive().is_some() {
+        action(ui, Action::ExtractHere, q);
+        action(ui, Action::SelectAll, q);
         return;
     }
     action(ui, Action::NewFolder, q);

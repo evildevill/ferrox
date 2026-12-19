@@ -265,6 +265,9 @@ fn files(ui: &mut egui::Ui, s: &mut Settings, queue: &mut Vec<Cmd>) {
         rows.row("Preview files on hover", Some("Rest the pointer on a file to see inside it"), |ui| {
             form::switch(ui, &mut s.hover_preview)
         });
+        rows.row("Open archives like folders", Some("Zip, 7z, rar and tar files open in Ferrox, read-only"), |ui| {
+            form::switch(ui, &mut s.open_archives)
+        });
         rows.row("Ask before moving to the Trash", None, |ui| form::switch(ui, &mut s.confirm_trash));
         rows.row("Reopen my tabs at start", None, |ui| form::switch(ui, &mut s.restore_session));
     });

@@ -311,6 +311,9 @@ fn go(app: &mut FerroxApp, path: PathBuf, typed: &str) {
         app.queue.push(Cmd::Go(Location::Dir(path)));
     } else if path.exists() {
         app.queue.push(Cmd::Open(vec![path]));
+    } else if let Some((file, inner)) = ferrox_fs::archive::split(&path) {
+        // A folder inside an archive (`~/a.zip/docs`).
+        app.queue.push(Cmd::Go(Location::Archive { file, inner: inner.trim_matches('/').to_string() }));
     } else {
         app.queue.push(Cmd::Toast(format!("\"{typed}\" doesn't exist")));
     }

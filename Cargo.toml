@@ -32,6 +32,14 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 aead-stream = { version = "0.6", features = ["alloc"] }
 tar = { version = "0.4", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Archives: reading ZIP, 7z and RAR (pure Rust, parallel), and the tar codecs, both ways.
+rarchive = "0.1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
+zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }
+sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress"] }
+crc32fast = "1"
 # Pure-Rust regexes (no Oniguruma, so nothing to compile in C); themes are ours, not its.
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 zeroize = "1"

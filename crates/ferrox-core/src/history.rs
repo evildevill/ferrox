@@ -2,24 +2,45 @@
 
 use std::path::PathBuf;
 
-/// Where a pane is. The Trash is its own place so it can list `.trashinfo` metadata.
+/// Where a pane is. The Trash is its own place so it can list `.trashinfo` metadata; an archive
+/// is browsed like a folder, read-only.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     Dir(PathBuf),
     Trash,
+    /// Inside the archive `file`, in its folder `inner` (`""` at the top, `docs/old` below).
+    Archive {
+        file: PathBuf,
+        inner: String,
+    },
 }
 
 impl Location {
     pub fn dir(&self) -> Option<&PathBuf> {
         match self {
             Location::Dir(p) => Some(p),
+            Location::Trash | Location::Archive { .. } => None,
+        }
+    }
+
+    /// The path this place shows as: an archive's folders as if the archive were one
+    /// (`/home/me/a.zip/docs`).
+    pub fn shown_path(&self) -> Option<PathBuf> {
+        match self {
+            Location::Dir(p) => Some(p.clone()),
             Location::Trash => None,
+            Location::Archive { file, inner } if inner.is_empty() => Some(file.clone()),
+            Location::Archive { file, inner } => Some(file.join(inner)),
         }
     }
 
     pub fn title(&self) -> String {
         match self {
             Location::Trash => "Trash".into(),
+            Location::Archive { file, inner } => match inner.rsplit('/').next().filter(|n| !n.is_empty()) {
+                Some(n) => n.to_string(),
+                None => file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            },
             Location::Dir(p) => match p.file_name() {
                 Some(n) => n.to_string_lossy().into_owned(),
                 None => "/".into(),

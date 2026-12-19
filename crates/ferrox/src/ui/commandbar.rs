@@ -24,7 +24,16 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        if trash {
+        if pane.archive().is_some() {
+            // Read-only: take things out.
+            let r = labeled(ui, &p, Glyph::FileArchive, if has_sel { "Extract Selected" } else { "Extract All" }, false, true);
+            if r.clicked() {
+                q.push(Cmd::Run(Action::ExtractHere));
+            }
+            separator(ui, &p);
+            run(ui, &mut q, Glyph::Copy, Action::Copy, has_sel);
+            run(ui, &mut q, Glyph::Eye, Action::QuickLook, has_sel);
+        } else if trash {
             let r = labeled(ui, &p, Glyph::Refresh, "Restore", false, has_sel);
             if r.clicked() {
                 q.push(Cmd::Restore(app.pane().selected_paths()));

@@ -20,7 +20,11 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let pane = app.pane();
-        let (back, fwd, up) = (pane.history.can_back(), pane.history.can_forward(), pane.dir().is_some_and(|d| d.parent().is_some()));
+        let (back, fwd, up) = (
+            pane.history.can_back(),
+            pane.history.can_forward(),
+            pane.dir().is_some_and(|d| d.parent().is_some()) || pane.archive().is_some(),
+        );
         for (glyph, tip, enabled, action) in [
             (Glyph::Back, "Back (Alt+Left)", back, Action::Back),
             (Glyph::Forward, "Forward (Alt+Right)", fwd, Action::Forward),
@@ -118,7 +122,7 @@ fn location_bar(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32)
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), H), Sense::hover());
     let id = egui::Id::unique("address");
     if std::mem::take(&mut app.focus_address) {
-        let text = app.pane().dir().map(|d| d.display().to_string()).unwrap_or_default();
+        let text = app.pane().location.shown_path().map(|d| d.display().to_string()).unwrap_or_default();
         app.suggest.begin(&text);
         app.address_edit = Some(text);
         ui.memory_mut(|m| m.request_focus(id));
@@ -158,6 +162,23 @@ fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
     let device = pane.dir().and_then(|d| app.device_at(d)).and_then(|d| Some((d.name.clone(), d.path.clone()?, d.kind)));
     let crumbs: Vec<(String, Location)> = match (&pane.location, &opened) {
         (Location::Trash, _) => vec![("Trash".into(), Location::Trash)],
+        // The archive's own folder, the archive, then the folders inside it.
+        (Location::Archive { file, inner }, _) => {
+            let mut c = file.parent().map(crumbs).unwrap_or_default();
+            c.push((
+                file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                Location::Archive { file: file.clone(), inner: String::new() },
+            ));
+            let mut base = String::new();
+            for part in inner.split('/').filter(|p| !p.is_empty()) {
+                if !base.is_empty() {
+                    base.push('/');
+                }
+                base.push_str(part);
+                c.push((part.to_string(), Location::Archive { file: file.clone(), inner: base.clone() }));
+            }
+            c
+        }
         (Location::Dir(d), Some((locked, item))) => {
             let mut c = locked.parent().map(crumbs).unwrap_or_default();
             let mut base = item.clone();
@@ -186,6 +207,7 @@ fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
         _ if opened.is_some() => Glyph::Unlock,
         _ if device.is_some() => device.as_ref().map(|(_, _, k)| super::icons::device_glyph(*k)).unwrap_or(Glyph::Drive),
         Location::Trash => Glyph::Trash,
+        Location::Archive { .. } => Glyph::FileArchive,
         Location::Dir(d) if d.starts_with(crate::app::home()) => Glyph::Home,
         Location::Dir(_) => Glyph::Drive,
     };

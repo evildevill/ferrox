@@ -4,6 +4,16 @@
 
 First release.
 
+- **Archives as folders**: `.zip` (and `.jar`, `.cbz`), `.7z`, `.rar` (and `.cbr`), `.tar` with gzip, bzip2,
+  xz or zstd, and single `.gz`/`.bz2`/`.xz`/`.zst` files open like a folder, read-only, with breadcrumbs
+  through them. Drag items out or copy and paste them to extract; open or Quick Look a file inside. *Extract
+  Here* (right-click, or *Extract* in the command bar) never overwrites: one top folder lands as it is, loose
+  files get a folder named after the archive. *Compress…* makes `.zip`, `.tar.gz`, `.tar.xz`, `.tar.zst` or
+  `.7z` at three levels, using every core (`.zip` and `.tar.gz` are about 8 times faster than `zip` and
+  `gzip`). Encrypted archives ask for the password and keep it in memory only. Turn it off with *Settings →
+  Files → Open archives like folders*.
+- Fixed: pressing Enter in the New folder and Lock dialogs did nothing.
+
 - **Quick Look plays and reads**: videos play with a glass control bar (play, scrubber with the time
   under the pointer, sound), music plays with its album art and a waveform you can click to seek,
   PDFs scroll page by page (pages are drawn as they come into view and freed when far away), and

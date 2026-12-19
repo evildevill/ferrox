@@ -35,6 +35,21 @@ pub enum Dialog {
     Settings,
     Lock(PinForm),
     Unlock(PinForm),
+    Compress(CompressForm),
+    ArchivePassword { archive: PathBuf, wrong: bool, retry: Option<JobSpec>, password: Zeroizing<String> },
+}
+
+/// What Compress… asks: the archive's name (without its extension), format and level.
+pub struct CompressForm {
+    pub sources: Vec<PathBuf>,
+    pub dir: PathBuf,
+    name: String,
+    /// The name offered before any typing, without the "(2)" a clash added.
+    base: String,
+    /// The name offered last; while `name` is still it, a format change offers a new one.
+    offered: String,
+    format: ferrox_fs::archive::Format,
+    level: ferrox_fs::archive::Level,
 }
 
 /// The PIN typed into the lock and unlock dialogs. Its buffers are made big enough up front, so
@@ -87,6 +102,27 @@ impl Dialog {
 
     pub fn palette() -> Self {
         Dialog::Palette { query: String::new(), selected: 0 }
+    }
+
+    /// Compress… for `sources`, into `dir`; `format` is the one chosen last time.
+    pub fn compress(sources: Vec<PathBuf>, dir: PathBuf, format: &str) -> Self {
+        use ferrox_fs::archive::{Format, Level};
+        let name = match sources.as_slice() {
+            [one] => {
+                let n = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // A file's name without its extension ("report.pdf" → "report.zip").
+                if one.is_dir() { n } else { ferrox_core::names::split_ext(&n).0.to_string() }
+            }
+            _ => dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Archive".into()),
+        };
+        let format = Format::ALL.into_iter().find(|f| f.ext() == format).unwrap_or(Format::Zip);
+        let offered = free_archive_name(&dir, &name, format);
+        Dialog::Compress(CompressForm { sources, dir, name: offered.clone(), base: name, offered, format, level: Level::Normal })
+    }
+
+    /// Asks for an archive's password; `retry` is the job to run again with it.
+    pub fn archive_password(archive: PathBuf, wrong: bool, retry: Option<JobSpec>) -> Self {
+        Dialog::ArchivePassword { archive, wrong, retry, password: Zeroizing::new(String::with_capacity(128)) }
     }
 
     pub fn lock(paths: Vec<PathBuf>) -> Self {
@@ -231,6 +267,8 @@ pub fn show(app: &mut FerroxApp, ctx: &egui::Context) {
         Dialog::Settings => super::settings::show(app, ctx),
         Dialog::Lock(form) => lock(app, ctx, form),
         Dialog::Unlock(form) => unlock(app, ctx, form),
+        Dialog::Compress(form) => compress(app, ctx, form),
+        Dialog::ArchivePassword { archive, wrong, retry, password } => archive_password(app, ctx, archive, *wrong, retry, password),
     };
     // A dialog may have opened another one (the palette running "Settings").
     if keep && app.dialog.is_none() {
@@ -286,7 +324,7 @@ fn new_item(app: &mut FerroxApp, ctx: &egui::Context, dir: &std::path::Path, is_
         ui.heading(if is_dir { "New folder" } else { "New file" });
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY));
-        if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+        if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) && !submitting(ui) {
             r.request_focus();
             // The suggested name is selected (a file's up to its extension), so typing replaces it.
             let stem = if is_dir { name.chars().count() } else { ferrox_core::names::split_ext(name).0.chars().count() };
@@ -311,6 +349,114 @@ fn new_item(app: &mut FerroxApp, ctx: &egui::Context, dir: &std::path::Path, is_
         let (ok, cancel) = buttons(ui, "Create", problem.is_none());
         if (ok || enter) && problem.is_none() {
             app.queue.push(Cmd::Job(JobSpec::Create { path, dir: is_dir }));
+            return false;
+        }
+        !cancel
+    })
+}
+
+/// `base`, or "base (2)"… if an archive of that name and format is already in `dir`.
+fn free_archive_name(dir: &std::path::Path, base: &str, format: ferrox_fs::archive::Format) -> String {
+    ferrox_core::names::unique_name(base, true, |n| dir.join(format!("{n}.{}", format.ext())).symlink_metadata().is_ok())
+}
+
+fn compress(app: &mut FerroxApp, ctx: &egui::Context, form: &mut CompressForm) -> bool {
+    use ferrox_fs::archive::{Format, Level};
+    modal(ctx, "compress", 440.0, |ui| {
+        ui.heading(format!("Compress {}", describe(&form.sources)));
+        ui.add_space(8.0);
+        ui.label("Name");
+        let ext = format!(".{}", form.format.ext());
+        let r = ui
+            .horizontal(|ui| {
+                let w = ui.available_width()
+                    - ui.fonts_mut(|f| f.layout_no_wrap(ext.clone(), egui::FontId::proportional(14.0), egui::Color32::WHITE).size().x)
+                    - 10.0;
+                let r = ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(w));
+                ui.label(RichText::new(&ext).color(ui.visuals().weak_text_color()));
+                r
+            })
+            .inner;
+        if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) && !submitting(ui) {
+            r.request_focus();
+        }
+        ui.add_space(10.0);
+        ui.label("Format");
+        let choices: Vec<(Format, &str)> = Format::ALL.iter().map(|f| (*f, f.ext())).collect();
+        if form::segmented(ui, &mut form.format, &choices).changed() && form.name == form.offered {
+            form.offered = free_archive_name(&form.dir, &form.base, form.format);
+            form.name = form.offered.clone();
+        }
+        hint(
+            ui,
+            match form.format {
+                Format::Zip => "Opens anywhere: Windows, macOS, phones.",
+                Format::TarGz => "The usual one on Linux and macOS. Keeps permissions and links.",
+                Format::TarXz => "The smallest tar, and the slowest to make.",
+                Format::TarZst => "Nearly as small as .tar.xz, and many times faster.",
+                Format::SevenZ => "Small. On Windows it needs 7-Zip. Links are left out.",
+            },
+        );
+        ui.add_space(8.0);
+        ui.label("Compression");
+        form::segmented(ui, &mut form.level, &[(Level::Fast, "Fast"), (Level::Normal, "Normal"), (Level::Best, "Smallest")]);
+        let file = format!("{}{ext}", form.name.trim());
+        let problem = match ferrox_core::names::validate(&file) {
+            _ if form.name.trim().is_empty() => Some("Type a name".to_string()),
+            Err(e) => Some(e.to_string()),
+            Ok(()) if form.dir.join(&file).symlink_metadata().is_ok() => Some("An item with this name already exists".into()),
+            Ok(()) => None,
+        };
+        if let Some(p) = &problem {
+            ui.add_space(4.0);
+            ui.label(RichText::new(p).color(ui.visuals().error_fg_color).small());
+        }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, "Compress", problem.is_none());
+        if (ok || enter) && problem.is_none() {
+            app.settings.compress_format = form.format.ext().to_string();
+            app.queue.push(Cmd::SettingsChanged);
+            app.queue.push(Cmd::Job(JobSpec::Compress {
+                sources: form.sources.clone(),
+                dest: form.dir.join(file),
+                format: form.format,
+                level: form.level,
+            }));
+            return false;
+        }
+        !cancel
+    })
+}
+
+fn archive_password(
+    app: &mut FerroxApp,
+    ctx: &egui::Context,
+    archive: &std::path::Path,
+    wrong: bool,
+    retry: &mut Option<JobSpec>,
+    password: &mut Zeroizing<String>,
+) -> bool {
+    modal(ctx, "archive-password", 400.0, |ui| {
+        let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ui.heading(format!("\"{name}\" is protected"));
+        ui.add_space(2.0);
+        hint(ui, "Type its password. Ferrox keeps it in memory until it quits, and never writes it anywhere.");
+        ui.add_space(8.0);
+        let r = ui.add(egui::TextEdit::singleline(&mut **password).password(true).hint_text("Password").desired_width(f32::INFINITY));
+        if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) && !submitting(ui) {
+            r.request_focus();
+        }
+        if wrong {
+            ui.label(RichText::new("That password is wrong").color(ui.visuals().error_fg_color).small());
+        }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let (ok, cancel) = buttons(ui, "Open", !password.is_empty());
+        if (ok || enter) && !password.is_empty() {
+            ferrox_fs::archive::remember_password(archive, password);
+            match retry.take() {
+                Some(job) => app.queue.push(Cmd::Job(job)),
+                None => app.queue.push(Cmd::Run(Action::Refresh)),
+            }
             return false;
         }
         !cancel
@@ -406,6 +552,12 @@ fn confirm(app: &mut FerroxApp, ctx: &egui::Context, title: &str, detail: &str, 
 
 /// A masked field that takes digits only. egui keeps an undo history of what a field held: it is
 /// dropped every frame, so the PIN is not kept around in it.
+/// Enter was pressed this frame. A field gives up its focus on Enter; a dialog that keeps its
+/// field focused must not take the focus back then, or `lost_focus` (read live) misses the Enter.
+fn submitting(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 fn pin_field(ui: &mut egui::Ui, salt: &str, text: &mut String, hint: &str) -> egui::Response {
     let r = ui.add(
         egui::TextEdit::singleline(text)
@@ -443,7 +595,7 @@ fn lock(app: &mut FerroxApp, ctx: &egui::Context, form: &mut PinForm) -> bool {
         ui.add_space(10.0);
         ui.label("PIN (6 to 8 digits)");
         let first = pin_field(ui, "lock-pin", &mut form.pin, "••••••");
-        if !first.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+        if !first.has_focus() && !ui.memory(|m| m.focused().is_some()) && !submitting(ui) {
             first.request_focus();
         }
         ui.label("Type it again");
@@ -796,6 +948,11 @@ fn quick_look(app: &mut FerroxApp, ctx: &egui::Context, p: &mut Preview) -> bool
     if step != 0 {
         let pane = app.pane_mut();
         pane.move_cursor(step, false);
+        if pane.archive().is_some() {
+            // The next one is still in the archive: it is taken out, then shown.
+            app.queue.push(Cmd::Run(Action::QuickLook));
+            return false;
+        }
         if let Some(c) = pane.cursor.clone() {
             *p = Preview::quick_look(ctx, c);
         }

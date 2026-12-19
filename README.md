@@ -50,6 +50,11 @@ same ones Nautilus, Dolphin and Thunar use, so you can switch without losing any
 - ↩️ **Nothing lost.** `Delete` moves to the Trash. Undo and redo (`Ctrl+Z` / `Ctrl+Y`) cover renames, moves,
   copies, trashing and new items. Name conflicts always ask, and a replaced file is swapped out only after its
   replacement was copied completely.
+- 📦 **Archives open like folders.** Browse `.zip`, `.7z`, `.rar` and `.tar.gz`/`.xz`/`.zst`/`.bz2` without
+  unpacking them. Drag items out, copy and paste them, or open one straight from the archive. *Extract Here*
+  never overwrites anything, and an archive with loose files gets its own folder. *Compress…* makes `.zip`,
+  `.tar.gz`, `.tar.xz`, `.tar.zst` or `.7z` on every core. Password-protected archives ask once and the
+  password stays in memory only. [Numbers below](#archive-speed).
 - 🗑️ **The shared Trash.** The freedesktop.org Trash every other app uses: restore, delete for good, empty.
 - 🔒 **Lock with a PIN.** `Ctrl+Shift+L` seals any file or folder into one encrypted file (Argon2id and
   XChaCha20-Poly1305) that nothing in a terminal can read. Open it with the PIN to work on it in memory; it
@@ -113,6 +118,26 @@ cargo build --release
 bench/measure.py 8 "ferrox /usr/bin"   -- target/release/ferrox /usr/bin
 bench/measure.py 8 "nautilus /usr/bin" -- nautilus /usr/bin
 ```
+
+<a id="archive-speed"></a>
+
+### 📦 Archive speed
+
+The same 353 MB folder (1,179 files of source code, build output and logs), packed and unpacked at the normal
+level. Ferrox uses all 12 threads; the usual command-line tools are shown for comparison.
+
+| Format | Ferrox packs | Tools pack | Ferrox unpacks | Tools unpack | Size (Ferrox) |
+|---|---:|---:|---:|---:|---:|
+| `.zip` | **1.5 s** | 12.5 s (`zip -6`) | **0.8 s** | 2.9 s (`unzip`) | 145 MB |
+| `.tar.gz` | **1.2 s** | 11.5 s (`gzip`), 1.8 s (`pigz`) | **1.0 s** | 2.3 s (`tar xzf`) | 145 MB |
+| `.tar.zst` | 5.6 s | 5.4 s (`zstd -6 -T0`) | **0.46 s** | — | 81 MB |
+| `.tar.xz` | **50 s** | 61 s (`xz -6 -T0`) | 0.72 s | 0.61 s (`tar xJf`) | 74 MB |
+| `.7z` | **42 s** | 65 s (`7z a -mx5`) | **0.86 s** | 1.5 s (`7z x`) | 74 MB |
+
+<sub>Every archive Ferrox made was checked with `unzip -t`, `7z t`, `tar`, `pigz -t`, `xz -t` and `zstd -t`, and
+the ones those tools made open in Ferrox byte for byte. `.zip` and `.tar.gz` are compressed in 1 MB blocks on
+every core, the way `pigz` does it, so any unzip reads them. RAR archives can be opened and extracted but not
+made: the format is closed.</sub>
 
 <a id="install"></a>
 
@@ -219,7 +244,7 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 | [docs/architecture.md](docs/architecture.md) | Crates, threading model, data on disk |
 | [docs/locking.md](docs/locking.md) | How PIN locking works, and its limits |
 | [docs/testing.md](docs/testing.md) | Test strategy and the manual checklist |
-| [ROADMAP.md](ROADMAP.md) | What comes next: archives, network places, a name index |
+| [ROADMAP.md](ROADMAP.md) | What comes next: network places, a name index, column view |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
 
 ```
@@ -242,5 +267,7 @@ reporting bugs help too.
 ## 📄 License
 
 MIT, see [LICENSE](LICENSE). Bundled assets keep their own licences: the icons are [Lucide](https://lucide.dev)
-(ISC, `crates/ferrox/assets/icons/LICENSE`) and the font is Inal Sans, Cal Sans UI as prepared by rustyfiles
+(ISC, `crates/ferrox/assets/icons/LICENSE`). Reading ZIP, 7z and RAR uses [rarchive](https://crates.io/crates/rarchive)
+(MIT), and parts of the archive code are derived from RustyFiles' `rf-archive` (MIT), whose notice is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The font is Inal Sans, Cal Sans UI as prepared by rustyfiles
 (SIL OFL 1.1, `crates/ferrox/assets/fonts/InalSans-OFL.txt`).

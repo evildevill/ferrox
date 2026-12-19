@@ -57,6 +57,22 @@ pub enum JobSpec {
         paths: Vec<PathBuf>,
         pin: ferrox_core::pin::Pin,
     },
+    /// Unpack (some of) an archive into `dest`, never replacing anything there. With `open`,
+    /// what it made is opened after.
+    Extract {
+        archive: PathBuf,
+        selection: crate::archive::Selection,
+        dest: PathBuf,
+        place: crate::archive::Place,
+        open: bool,
+    },
+    /// Pack `sources` into the new archive `dest`.
+    Compress {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        format: crate::archive::Format,
+        level: crate::archive::Level,
+    },
 }
 
 impl JobSpec {
@@ -92,6 +108,9 @@ impl JobSpec {
             JobSpec::Create { dir: false, .. } => "Creating a file".into(),
             JobSpec::Lock { paths, .. } => format!("Locking {}", n(paths.len())),
             JobSpec::Unlock { paths, .. } => format!("Unlocking {}", n(paths.len())),
+            JobSpec::Extract { archive, open: true, .. } => format!("Opening from {}", file_name(archive)),
+            JobSpec::Extract { archive, .. } => format!("Extracting {}", file_name(archive)),
+            JobSpec::Compress { dest, .. } => format!("Compressing into {}", file_name(dest)),
         }
     }
 }
@@ -131,6 +150,18 @@ pub struct Outcome {
     pub touched: Vec<PathBuf>,
     /// New items that are not in the undo journal (locked and unlocked items), to select them.
     pub created: Vec<PathBuf>,
+    /// Open `created` (a file taken out of an archive to be opened).
+    pub open: bool,
+    /// The archive needed a password (or the one given was wrong): ask, then run `retry`.
+    pub password: Option<PasswordAsk>,
+}
+
+/// A job that stopped for an archive's password.
+#[derive(Debug)]
+pub struct PasswordAsk {
+    pub archive: PathBuf,
+    pub wrong: bool,
+    pub retry: JobSpec,
 }
 
 pub enum JobEvent {
@@ -192,6 +223,8 @@ pub fn start(id: u64, spec: JobSpec, wake: impl Fn() + Send + 'static) -> JobHan
         errors: Vec::new(),
         touched: Vec::new(),
         created: Vec::new(),
+        open: false,
+        password: None,
     };
     thread::Builder::new()
         .name(format!("ferrox-job-{id}"))
@@ -203,6 +236,8 @@ pub fn start(id: u64, spec: JobSpec, wake: impl Fn() + Send + 'static) -> JobHan
                 cancelled: runner.cancelled(),
                 touched: std::mem::take(&mut runner.touched),
                 created: std::mem::take(&mut runner.created),
+                open: runner.open,
+                password: runner.password.take(),
             };
             let _ = tx.send(JobEvent::Finished(outcome));
             (runner.wake)();
@@ -223,6 +258,8 @@ struct Runner {
     errors: Vec<(PathBuf, String)>,
     touched: Vec<PathBuf>,
     created: Vec<PathBuf>,
+    open: bool,
+    password: Option<PasswordAsk>,
 }
 
 impl Runner {
@@ -304,6 +341,39 @@ impl Runner {
                 };
                 self.seal(paths, |p, ctl| vault::lock(p, &pin, key.as_ref(), hide_name, ctl));
                 None
+            }
+            JobSpec::Extract { archive, selection, dest, place, open } => {
+                let (cancel, progress) = (self.cancel.clone(), self.progress.clone());
+                let ctl = crate::archive::Ctl { cancel: &cancel, done: &progress.done_bytes, total: &progress.total_bytes };
+                let password = crate::archive::password_for(&archive);
+                match crate::archive::extract(&archive, &selection, &dest, place.clone(), password.as_ref().map(|p| p.as_str()), &ctl) {
+                    Ok(made) => {
+                        self.touched.push(dest.clone());
+                        self.created = made;
+                        self.open = open;
+                    }
+                    Err(crate::archive::Error::Cancelled) => {}
+                    Err(e @ (crate::archive::Error::NeedsPassword | crate::archive::Error::WrongPassword)) => {
+                        let wrong = e == crate::archive::Error::WrongPassword;
+                        let retry = JobSpec::Extract { archive: archive.clone(), selection, dest, place, open };
+                        self.password = Some(PasswordAsk { archive, wrong, retry });
+                    }
+                    Err(e) => self.fail(&archive, e),
+                }
+                None
+            }
+            JobSpec::Compress { sources, dest, format, level } => {
+                let (cancel, progress) = (self.cancel.clone(), self.progress.clone());
+                let ctl = crate::archive::Ctl { cancel: &cancel, done: &progress.done_bytes, total: &progress.total_bytes };
+                self.touch(&dest);
+                match crate::archive::compress(&sources, &dest, format, level, &ctl) {
+                    Ok(()) => Some(Done::Created { path: dest, dir: false }),
+                    Err(crate::archive::Error::Cancelled) => None,
+                    Err(e) => {
+                        self.fail(&dest, e);
+                        None
+                    }
+                }
             }
             JobSpec::Unlock { paths, pin } => {
                 let bytes = paths.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum();
@@ -680,6 +750,8 @@ impl Runner {
             errors: Vec::new(),
             touched: Vec::new(),
             created: Vec::new(),
+            open: false,
+            password: None,
         }
     }
 }

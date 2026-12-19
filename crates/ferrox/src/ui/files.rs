@@ -22,7 +22,25 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
     background(ui, &bg, pane, v);
 
     if let Some(err) = &pane.error {
-        empty(ui, rect, &p, icons::Glyph::Info, "Can't open this folder", err);
+        match pane.archive() {
+            Some((file, _)) if *err == ferrox_fs::archive::Error::NeedsPassword.to_string() => {
+                empty(
+                    ui,
+                    rect,
+                    &p,
+                    icons::Glyph::Lock,
+                    "This archive is protected",
+                    "Its names are encrypted: type its password to see inside.",
+                );
+                let at = Rect::from_center_size(rect.center() + vec2(0.0, 76.0), vec2(150.0, 32.0));
+                let b = ui.put(at, super::dialogs::primary(ui, "Enter Password…"));
+                if b.clicked() {
+                    v.queue.push(Cmd::AskArchivePassword(file.to_path_buf()));
+                }
+            }
+            Some(_) => empty(ui, rect, &p, icons::Glyph::FileArchive, "Can't open this archive", err),
+            None => empty(ui, rect, &p, icons::Glyph::Info, "Can't open this folder", err),
+        }
     } else if pane.visible.is_empty() && !pane.loading {
         let (glyph, msg, detail) = if pane.search.as_ref().is_some_and(|s| !s.running) {
             (icons::Glyph::Search, "Nothing found", "No file or folder below this one has that name.")
@@ -32,6 +50,8 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
             (icons::Glyph::Search, "No names match", "Press Enter to search the subfolders too.")
         } else if pane.is_trash() {
             (icons::Glyph::Trash, "The Trash is empty", "Deleted files wait here until you empty it.")
+        } else if pane.archive().is_some() {
+            (icons::Glyph::FileArchive, "Nothing in here", "This folder of the archive is empty.")
         } else {
             (icons::Glyph::Folder, "This folder is empty", "Drop files here, or create one with New.")
         };
@@ -58,7 +78,7 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
 
 fn pane_header(ui: &mut egui::Ui, pane: &Pane, v: &mut ViewCtx, p: &Palette) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    let text = pane.dir().map(|d| d.display().to_string()).unwrap_or_else(|| pane.title());
+    let text = pane.location.shown_path().map(|d| d.display().to_string()).unwrap_or_else(|| pane.title());
     let dot = pos2(rect.min.x + 12.0, rect.center().y);
     ui.painter().circle_filled(dot, 3.5, if v.active { p.accent } else { p.divider });
     let color = if v.active { p.text } else { p.text3 };
@@ -413,8 +433,9 @@ fn item_interaction(ui: &mut egui::Ui, resp: &egui::Response, grab: Rect, pane: 
         dnd::begin(ui.ctx(), items.iter().take(3).map(|e| (*e).clone()).collect(), items.len(), thumb);
         resp.dnd_set_drag_payload(DragPaths(pane.selected_paths()));
     }
-    // A folder takes files dropped on it, and opens when they are held over it a moment.
-    if entry.is_dir() && dnd::payload(ui.ctx()).is_some() {
+    // A folder takes files dropped on it, and opens when they are held over it a moment (not
+    // in an archive, which is read-only).
+    if entry.is_dir() && pane.archive().is_none() && dnd::payload(ui.ctx()).is_some() {
         let tile = v.settings.view == ViewMode::Grid;
         let (rect, radius) = if tile { (resp.rect, f32::from(theme::RADIUS_SM)) } else { (resp.rect.shrink2(vec2(0.0, 1.0)), 4.0) };
         let t = dnd::target(ui, resp, rect, radius, dnd::Glow::Fill, &entry.path, entry.display_name());

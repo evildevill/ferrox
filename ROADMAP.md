@@ -26,8 +26,8 @@ light and dark themes, settings, and your tabs restored at the next start.
 
 What people still open another app for.
 
-- 📦 **Archives as folders.** Open `.zip`, `.tar.*` and `.7z` like a folder and browse inside; extract by drag
-  and drop or *Extract here*; *Compress…* from the right-click menu.
+- ✅ 📦 **Archives as folders.** Open `.zip`, `.tar.*`, `.7z` and `.rar` like a folder and browse inside;
+  extract by drag and drop or *Extract Here*; *Compress…* from the right-click menu. *(Done.)*
 - 📋 **Copy and paste with other apps.** Files copied in Ferrox paste as files in Nautilus, Dolphin, or a
   browser's upload dialog, and the other way round (`x-special/gnome-copied-files` and `text/uri-list`, on
   Wayland and X11).

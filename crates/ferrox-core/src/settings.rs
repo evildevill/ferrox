@@ -60,6 +60,10 @@ pub struct Settings {
     pub single_click_open: bool,
     /// A preview card when the pointer rests on a file.
     pub hover_preview: bool,
+    /// Archives (zip, 7z, rar, tar…) open like folders, rather than in another app.
+    pub open_archives: bool,
+    /// The format Compress… offered last: `zip`, `tar.gz`, `tar.xz`, `tar.zst` or `7z`.
+    pub compress_format: String,
     pub confirm_trash: bool,
     /// Empty means "detect" (see `ferrox_fs::launch::terminal`).
     pub terminal: String,
@@ -97,6 +101,8 @@ impl Default for Settings {
             show_preview: false,
             single_click_open: false,
             hover_preview: false,
+            open_archives: true,
+            compress_format: "zip".into(),
             confirm_trash: false,
             terminal: String::new(),
             restore_session: true,

@@ -144,6 +144,20 @@ impl Pane {
         self.location == Location::Trash
     }
 
+    /// The archive this pane is inside, and the folder in it.
+    pub fn archive(&self) -> Option<(&Path, &str)> {
+        match &self.location {
+            Location::Archive { file, inner } => Some((file.as_path(), inner.as_str())),
+            _ => None,
+        }
+    }
+
+    /// A listed member's path inside the archive (`docs/a.txt`).
+    pub fn member(&self, path: &Path) -> Option<String> {
+        let (file, _) = self.archive()?;
+        Some(path.strip_prefix(file).ok()?.to_string_lossy().into_owned())
+    }
+
     /// Goes somewhere new, recording history.
     pub fn navigate(&mut self, ctx: &egui::Context, to: Location) {
         if to == self.location && self.search.is_none() {
@@ -186,6 +200,20 @@ impl Pane {
     }
 
     pub fn up(&mut self, ctx: &egui::Context) {
+        if let Location::Archive { file, inner } = &self.location {
+            let (file, inner) = (file.clone(), inner.clone());
+            if inner.is_empty() {
+                // Out of the archive, to its folder, with it selected.
+                if let Some(dir) = file.parent() {
+                    self.show(ctx, dir.to_path_buf(), vec![file.clone()]);
+                }
+            } else {
+                let up = inner.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+                self.navigate(ctx, Location::Archive { file: file.clone(), inner: up });
+                self.reveal = vec![file.join(&inner)];
+            }
+            return;
+        }
         let parent = self.dir().and_then(Path::parent).map(Path::to_path_buf);
         if let Some(p) = parent {
             self.navigate(ctx, Location::Dir(p));
@@ -438,6 +466,24 @@ fn read_location(location: &Location, generation: u64) -> Listing {
     match location {
         Location::Dir(p) => {
             Listing { generation, result: ferrox_fs::listing::list_dir(p).map_err(|e| e.to_string()), origins: HashMap::new() }
+        }
+        Location::Archive { file, inner } => {
+            let result = ferrox_fs::archive::cached_index(file, ferrox_fs::archive::password_for(file).as_ref().map(|p| p.as_str()))
+                .map_err(|e| e.to_string())
+                .and_then(|index| {
+                    if !index.has_dir(inner) {
+                        return Err(format!("\"{inner}\" isn't in this archive"));
+                    }
+                    Ok(index
+                        .children(inner)
+                        .filter(|m| !m.is_link)
+                        .map(|m| {
+                            let kind = if m.is_dir { ferrox_core::EntryKind::Dir } else { ferrox_core::EntryKind::File };
+                            Entry::new(m.name().to_string(), file.join(&m.path), kind, m.size, m.modified_ms, 0o644)
+                        })
+                        .collect())
+                });
+            Listing { generation, result, origins: HashMap::new() }
         }
         Location::Trash => {
             let items = ferrox_fs::trash::Trash::home().list();

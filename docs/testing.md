@@ -63,6 +63,13 @@ Run with `FERROX_CONFIG_DIR=$(mktemp -d)` so your own settings stay untouched.
       itself ("… is locked again"); open it again and the edit is there. Same for a locked file opened in its
       app: it stays open while the app has it. Quit Ferrox with an item open: `$XDG_RUNTIME_DIR/ferrox-unlocked`
       is empty afterwards.
+- [ ] Archives: double-click a `.zip`, `.7z`, `.rar` and `.tar.gz`; folders open, breadcrumbs show
+      `Archive.zip › folder`, Up from the top selects the archive. Open a file inside (it opens from
+      `~/.cache/ferrox/from-archives`); Space shows it. Drag an item out, and copy/paste one: it arrives with
+      its date. *Extract Here* twice: the second gives `name (2)`; an archive of loose files gets a folder.
+      Rename, Delete, New and Paste inside an archive say it is read-only. A 7z with encrypted names asks for
+      the password; a wrong one says so. *Compress…* in each format; `unzip -t`, `7z t`, `tar -tf` accept
+      them. Cancel a big extract: nothing is left, hidden or not.
 - [ ] Type in the search box without pressing Enter: matches from subfolders appear after a short pause.
 - [ ] Wayland and X11 sessions (`WAYLAND_DISPLAY= ferrox` forces X11/XWayland).
 - [ ] Own title bar: drag the window by the empty title bar, double-click maximises, resize from every edge and corner, the three buttons work; with "Use the system title bar" and a restart, the window manager's bar is used instead.

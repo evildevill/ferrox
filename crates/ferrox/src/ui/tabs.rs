@@ -103,7 +103,13 @@ fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32
     }
 
     let icon = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(15.0, 15.0));
-    let glyph = if tab.pane().is_trash() { Glyph::Trash } else { Glyph::Folder };
+    let glyph = if tab.pane().is_trash() {
+        Glyph::Trash
+    } else if tab.pane().archive().is_some() {
+        Glyph::FileArchive
+    } else {
+        Glyph::Folder
+    };
     paint_glyph(ui.painter(), icon, glyph, if active { p.accent } else { p.text2 });
 
     let close_rect = Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(22.0, 22.0));

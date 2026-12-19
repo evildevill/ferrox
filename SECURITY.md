@@ -45,6 +45,10 @@ Reports we especially want:
   run a command, write outside the folder it should, or overwrite a file without asking.
 - **Running other programs:** injection through *Open with*, the terminal launcher, or the thumbnailers Ferrox
   runs for previews.
+- **Archives** (`ferrox-fs/src/archive/`): an archive whose names climb out of the destination (`../`, absolute
+  paths, links), that overwrites an existing file when extracted, or that leaves a half-written file behind.
+  Ferrox unpacks into a hidden folder first, refuses such names, skips links and device files in tar archives,
+  and moves the result into place without replacing anything. Archive passwords are kept in memory only.
 - **Show in folder** (`ferrox-fs/src/file_manager1.rs`): a D-Bus call to `org.freedesktop.FileManager1` that
   makes Ferrox do more than show local files, or that opens a place other than the one named.
 - **Updates** (`ferrox-fs/src/update.rs`): installing a package that isn't the release's (the download is

@@ -37,6 +37,10 @@ pub struct Finished {
     pub messages: Vec<String>,
     /// Where newly created items are, so the view can select them.
     pub created: Vec<PathBuf>,
+    /// Files taken out of an archive to be opened.
+    pub open: Vec<PathBuf>,
+    /// Jobs that stopped for an archive's password.
+    pub passwords: Vec<ferrox_fs::jobs::PasswordAsk>,
 }
 
 #[derive(Default)]
@@ -64,6 +68,8 @@ impl JobCenter {
             JobSpec::Lock { paths, .. } | JobSpec::Unlock { paths, .. } => paths.clone(),
             JobSpec::Create { path, .. } => vec![path.clone()],
             JobSpec::EmptyTrash => Vec::new(),
+            JobSpec::Extract { archive, dest, .. } => vec![archive.clone(), dest.clone()],
+            JobSpec::Compress { sources, dest, .. } => sources.iter().cloned().chain([dest.clone()]).collect(),
         };
         self.next_id += 1;
         let c = ctx.clone();
@@ -115,7 +121,12 @@ impl JobCenter {
                 }
             }
             out.touched.extend(outcome.touched);
-            out.created.extend(outcome.created);
+            if outcome.open {
+                out.open.extend(outcome.created);
+            } else {
+                out.created.extend(outcome.created);
+            }
+            out.passwords.extend(outcome.password);
             if outcome.cancelled {
                 out.messages.push(format!("{} — cancelled", job.handle.title));
             }
