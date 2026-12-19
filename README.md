@@ -137,8 +137,10 @@ to your previous file manager. From a terminal:
 xdg-mime default io.github.ferrox.Ferrox.desktop inode/directory
 ```
 
-Apps that ask the desktop to "show a file in its folder" (a browser's downloads, for one) still use the desktop's
-own file manager for now.
+That also makes Ferrox answer **Show in folder** from other apps: a browser's downloads, Electron apps, and
+sandboxed (Flatpak, Snap) apps through the desktop portal. Ferrox serves `org.freedesktop.FileManager1` on the
+session bus, and the bus starts it when it isn't running. If your previous file manager is open at that moment,
+it keeps answering until you close it.
 
 ### Updates
 
@@ -202,6 +204,7 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 |---|---|
 | `FERROX_CONFIG_DIR` | Keep settings in another folder (portable use, testing) |
 | `FERROX_NO_UPDATE_CHECK=1` | Never look for updates on its own (for packagers and managed machines) |
+| `FERROX_NO_DBUS=1` | Never answer other apps' "Show in folder", even as the default file manager |
 | `FERROX_SCREENSHOT=out.png` | Save a screenshot of the window once it has settled, then quit |
 | `FERROX_SCREENSHOT_ACTIONS=SelectAll,Settings` | Run these actions before that screenshot |
 | `FERROX_SCREENSHOT_INPUT="key@ctrl+L; type@~/Music"` | Play input before that screenshot ([docs/testing.md](docs/testing.md)) |

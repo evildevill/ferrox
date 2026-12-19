@@ -60,6 +60,8 @@ pub enum Cmd {
     LockNow(PathBuf),
     /// Show the Properties of these paths.
     Properties(Vec<PathBuf>),
+    /// Answer "Show in folder" for other apps (Ferrox was made the default), or stop.
+    ShowInFolderService(bool),
     /// Open a device, mounting it first if needed (in a new tab with `new_tab`).
     OpenDevice {
         device: Device,
@@ -158,6 +160,8 @@ pub struct FerroxApp {
     /// The card shown while the pointer rests on a file.
     pub peek: crate::ui::peek::Peek,
     pub updater: crate::updater::Updater,
+    /// "Show in folder" for other apps.
+    show_in_folder: crate::bus::ShowInFolder,
     /// The desktop's accent and dark/light preference, read once in the background.
     pub desktop: DesktopLook,
     pub opened: crate::opened::Opened,
@@ -181,17 +185,22 @@ pub struct FerroxApp {
 }
 
 impl FerroxApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>, settings: Settings) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        start: Vec<ferrox_fs::file_manager1::Request>,
+        settings: Settings,
+        show_in_folder: crate::bus::ShowInFolder,
+    ) -> Self {
         let ctx = cc.egui_ctx.clone();
         let settings_path = Settings::default_path();
         ui::theme::install_fonts(&ctx, settings.desktop_font);
         ui::theme::apply(&ctx, &settings, &DesktopLook::default());
 
         let mut tabs = Vec::new();
-        for p in start.into_iter().filter(|p| p.is_dir()) {
-            tabs.push(Tab::new(&ctx, Location::Dir(p)));
-        }
-        if tabs.is_empty() && settings.restore_session {
+        // Folders and files asked for (on the command line, or by another app) open instead of
+        // the last session; the ones that don't exist are left out.
+        let start: Vec<_> = start.into_iter().filter(|r| r.paths().iter().any(|p| p.exists())).collect();
+        if start.is_empty() && settings.restore_session {
             for s in settings.session.iter().filter(|s| s.left.is_dir()) {
                 let mut t = Tab::new(&ctx, Location::Dir(s.left.clone()));
                 if let Some(r) = s.right.as_ref().filter(|r| r.is_dir()) {
@@ -202,10 +211,6 @@ impl FerroxApp {
                 tabs.push(t);
             }
         }
-        if tabs.is_empty() {
-            tabs.push(Tab::new(&ctx, Location::Dir(home())));
-        }
-
         let (wtx, watch_rx) = crossbeam_channel::unbounded();
         let c = ctx.clone();
         let watcher = DirWatcher::new(wtx, move || c.request_repaint_after(Duration::from_millis(150)));
@@ -219,7 +224,9 @@ impl FerroxApp {
         if crate::updater::Updater::due(&settings) {
             updater.check(&ctx, false);
         }
-        FerroxApp {
+        show_in_folder.start(&ctx);
+        let mut app = FerroxApp {
+            show_in_folder,
             updater,
             settings,
             settings_path,
@@ -252,7 +259,79 @@ impl FerroxApp {
             suggest: Default::default(),
             queue: Vec::new(),
             screenshot,
+        };
+        for r in start {
+            app.show_request(&ctx, r);
         }
+        if app.tabs.is_empty() {
+            app.tabs.push(Tab::new(&ctx, Location::Dir(home())));
+        }
+        app.active_tab = 0;
+        app
+    }
+
+    /// Shows what was asked for, on the command line or by another app ("Show in folder"): each
+    /// folder in a tab (the one already showing it, else a new one), with the items selected.
+    fn show_request(&mut self, ctx: &egui::Context, request: ferrox_fs::file_manager1::Request) {
+        use ferrox_fs::file_manager1::Request;
+        /// More tabs than this from one request is a mistake, not a wish.
+        const MAX_TABS: usize = 12;
+        let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        let mut add = |dir: PathBuf, item: Option<PathBuf>| {
+            let i = groups.iter().position(|(d, _)| *d == dir).unwrap_or_else(|| {
+                groups.push((dir, Vec::new()));
+                groups.len() - 1
+            });
+            groups[i].1.extend(item);
+        };
+        let properties = matches!(request, Request::Properties(_));
+        let paths: Vec<PathBuf> = request.paths().iter().filter(|p| p.exists()).cloned().collect();
+        for p in &paths {
+            match (&request, p.parent()) {
+                (Request::Folders(_), _) if p.is_dir() => add(p.clone(), None),
+                (_, Some(parent)) => add(parent.to_path_buf(), Some(p.clone())),
+                // The root itself, as an item: it has no folder to be shown in.
+                (_, None) => add(p.clone(), None),
+            }
+        }
+        if groups.len() > MAX_TABS {
+            log::warn!("Showing {MAX_TABS} of the {} folders asked for", groups.len());
+            groups.truncate(MAX_TABS);
+        }
+        for (dir, items) in groups {
+            let open = self.tabs.iter().position(|t| t.panes.iter().any(|p| p.dir() == Some(dir.as_path())));
+            match open {
+                Some(i) => {
+                    self.active_tab = i;
+                    let tab = &mut self.tabs[i];
+                    tab.active = tab.panes.iter().position(|p| p.dir() == Some(dir.as_path())).unwrap_or(tab.active);
+                    tab.pane_mut().show(ctx, dir, items);
+                }
+                None => {
+                    let mut pane = Pane::new(Location::Dir(dir.clone()));
+                    pane.show(ctx, dir, items);
+                    let at = (self.active_tab + 1).min(self.tabs.len());
+                    self.tabs.insert(at, Tab { panes: vec![pane], active: 0 });
+                    self.active_tab = at;
+                }
+            }
+        }
+        if properties && !paths.is_empty() {
+            self.queue.push(Cmd::Properties(paths));
+        }
+    }
+
+    /// Answers other apps' "Show in folder", and brings the window forward for it.
+    fn answer_other_apps(&mut self, ctx: &egui::Context) {
+        let requests = self.show_in_folder.requests();
+        if requests.is_empty() {
+            return;
+        }
+        for r in requests {
+            self.show_request(ctx, r);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     pub fn tab(&self) -> &Tab {
@@ -593,6 +672,13 @@ impl FerroxApp {
             Cmd::OpenLocked(locked, pin) => self.opened.open(ctx, locked, pin),
             Cmd::LockNow(locked) => self.opened.close(ctx, &locked),
             Cmd::Properties(paths) => self.dialog = Some(Dialog::properties(ctx, paths)),
+            Cmd::ShowInFolderService(on) => {
+                if on {
+                    self.show_in_folder.take_service();
+                } else {
+                    self.show_in_folder.give_up();
+                }
+            }
             Cmd::OpenDevice { device, new_tab } => self.open_device(ctx, device, new_tab),
             Cmd::UnmountDevice { device, eject } => self.unmount_device(ctx, device, eject),
         }
@@ -1150,6 +1236,7 @@ impl eframe::App for FerroxApp {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
         self.pump_opened(&ctx);
+        self.answer_other_apps(&ctx);
         self.input(&ctx);
         self.run_queue(&ctx);
         self.handle_external_drop(&ctx);

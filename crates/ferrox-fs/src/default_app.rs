@@ -2,6 +2,10 @@
 //! `mimeapps.list`, which GNOME, KDE, Xfce, Cinnamon, MATE and the rest read (and `xdg-open` with
 //! them). A copy of Ferrox with no desktop entry (an AppImage, the plain binary) gets one written
 //! for it first, so the desktop has something to name.
+//!
+//! "Show in folder" from other apps doesn't read those lists: it calls the
+//! `org.freedesktop.FileManager1` D-Bus service. A user activation file for that service, which
+//! wins over the system's, makes the bus start Ferrox for it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,8 +96,107 @@ fn lists(config: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Makes Ferrox open folders. `exe` is what a desktop entry should start, should one have to be
-/// written. Returns the entry that opened folders before, to go back to.
+/// The program that starts this copy of Ferrox, as other programs should name it: the AppImage
+/// rather than what it unpacked, a snap's command rather than its versioned folder.
+pub fn this_program() -> Option<PathBuf> {
+    if let Some(a) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Some(a);
+    }
+    if std::env::var_os("SNAP").is_some() {
+        let name = std::env::var("SNAP_NAME").unwrap_or_else(|_| "ferrox".into());
+        return Some(PathBuf::from("/snap/bin").join(name));
+    }
+    crate::update::own_exe()
+}
+
+/// The flag Ferrox is started with by the bus, for "Show in folder".
+pub const SERVICE_FLAG: &str = "--file-manager-service";
+const SERVICE_MARK: &str = "# Written by Ferrox; removed when it stops being the default file manager.";
+
+/// Where the user's activation file for `org.freedesktop.FileManager1` goes.
+pub fn service_file() -> PathBuf {
+    data_home().join("dbus-1/services").join(format!("{}.service", crate::file_manager1::NAME))
+}
+
+/// The program a Ferrox activation file starts, if the file is Ferrox's.
+pub fn service_program(text: &str) -> Option<PathBuf> {
+    if !text.contains(SERVICE_MARK) {
+        return None;
+    }
+    let exec = get_key(text, "D-BUS Service", "Exec")?;
+    // The first word, as a shell splits it: quoted parts joined, `\` escaping outside quotes.
+    let mut program = String::new();
+    let mut chars = exec.chars();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => quoted = !quoted,
+            '\\' if !quoted => program.push(chars.next()?),
+            c if c.is_whitespace() && !quoted => break,
+            c => program.push(c),
+        }
+    }
+    (!quoted && !program.is_empty()).then(|| PathBuf::from(program))
+}
+
+/// The activation file that has the bus start `exe` for "Show in folder".
+fn service_text(exe: &Path) -> String {
+    let program = exe.to_string_lossy();
+    // The bus splits `Exec` the way a shell does: single quotes keep anything as it is.
+    let quoted = if program.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
+        program.to_string()
+    } else {
+        format!("'{}'", program.replace('\'', "'\\''"))
+    };
+    format!("{SERVICE_MARK}\n[D-BUS Service]\nName={}\nExec={quoted} {SERVICE_FLAG}\n", crate::file_manager1::NAME)
+}
+
+fn write_service(file: &Path, exe: &Path) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+    }
+    let tmp = file.with_extension("service.ferrox-tmp");
+    std::fs::write(&tmp, service_text(exe)).and_then(|_| std::fs::rename(&tmp, file)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Can't write {}: {e}", file.display())
+    })
+}
+
+/// Removes the activation file if it is Ferrox's; another program's is left alone.
+fn remove_service(file: &Path) -> Result<(), String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) if service_program(&text).is_some() => {
+            std::fs::remove_file(file).map_err(|e| format!("Can't remove {}: {e}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// While Ferrox is the default: puts its activation file back if it is missing, or if the
+/// program it names is gone (an AppImage moved, say), and never replaces another program's.
+/// True when it wrote one.
+pub fn repair_service(exe: &Path) -> bool {
+    let file = service_file();
+    let fine = match std::fs::read_to_string(&file) {
+        Ok(text) => match service_program(&text) {
+            Some(program) => program.is_file(),
+            None => true,
+        },
+        Err(_) => false,
+    };
+    if fine {
+        return false;
+    }
+    let wrote = write_service(&file, exe).is_ok();
+    if wrote {
+        crate::file_manager1::reload_bus();
+    }
+    wrote
+}
+
+/// Makes Ferrox open folders, and show files in their folders for other apps. `exe` is what a
+/// desktop entry and the activation file should start. Returns the entry that opened folders
+/// before, to go back to.
 pub fn make_default(exe: &Path) -> Result<Option<String>, String> {
     let previous = current().filter(|c| !ours(c));
     let id = match installed_entry() {
@@ -104,12 +207,22 @@ pub fn make_default(exe: &Path) -> Result<Option<String>, String> {
         }
     };
     set_default_in(&config_home(), &lists(&config_home()), Some(&id))?;
+    // Another program's activation file is never overwritten.
+    let file = service_file();
+    let theirs = std::fs::read_to_string(&file).is_ok_and(|t| service_program(&t).is_none());
+    if !theirs {
+        write_service(&file, exe)?;
+        crate::file_manager1::reload_bus();
+    }
     Ok(previous)
 }
 
 /// Hands folders back: to `previous` if it is known, else to whatever the system chooses.
 pub fn restore(previous: Option<&str>) -> Result<(), String> {
-    set_default_in(&config_home(), &lists(&config_home()), previous.filter(|p| !ours(p)))
+    set_default_in(&config_home(), &lists(&config_home()), previous.filter(|p| !ours(p)))?;
+    remove_service(&service_file())?;
+    crate::file_manager1::reload_bus();
+    Ok(())
 }
 
 /// Sets (or with `None` removes) the folder types' default in `mimeapps.list`, and in any
@@ -290,6 +403,31 @@ mod tests {
         set_default_in(&dir, &lists, None).unwrap();
         let main = std::fs::read_to_string(dir.join("mimeapps.list")).unwrap();
         assert_eq!(get_key(&main, SECTION, "inode/directory"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn activation_files_start_this_copy_and_only_ours_are_removed() {
+        let dir = std::env::temp_dir().join(format!("ferrox-service-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("dbus-1/services/org.freedesktop.FileManager1.service");
+        for exe in ["/usr/bin/ferrox", "/home/me/Apps/Ferrox it's 0.1.AppImage"] {
+            write_service(&file, Path::new(exe)).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(get_key(&text, "D-BUS Service", "Name"), Some("org.freedesktop.FileManager1"));
+            assert_eq!(service_program(&text), Some(PathBuf::from(exe)), "{text}");
+            assert!(text.contains(SERVICE_FLAG));
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("Exec='/home/me/Apps/Ferrox it'\\''s 0.1.AppImage' --file-manager-service"), "{text}");
+        remove_service(&file).unwrap();
+        assert!(!file.exists());
+        // Someone else's is kept.
+        let other = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/dolphin\n";
+        std::fs::write(&file, other).unwrap();
+        assert_eq!(service_program(other), None);
+        remove_service(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

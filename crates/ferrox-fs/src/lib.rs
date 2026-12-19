@@ -9,6 +9,7 @@ pub mod apps;
 pub mod default_app;
 pub mod desktop;
 pub mod devices;
+pub mod file_manager1;
 pub mod jobs;
 pub mod launch;
 pub mod listing;

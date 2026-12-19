@@ -54,7 +54,8 @@ pub struct Pane {
     /// Ask the view to scroll the cursor into sight next frame.
     pub scroll_to_cursor: bool,
     /// After navigating "up", select the folder we came from.
-    reveal: Option<PathBuf>,
+    /// Items to select once the listing has them.
+    reveal: Vec<PathBuf>,
     type_ahead: (String, Option<Instant>),
     /// Inline rename in progress: the item and the text being edited.
     pub renaming: Option<(PathBuf, String)>,
@@ -129,7 +130,7 @@ impl Pane {
             generation: 0,
             listing: None,
             scroll_to_cursor: false,
-            reveal: None,
+            reveal: Vec::new(),
             type_ahead: (String::new(), None),
             renaming: None,
         }
@@ -150,8 +151,8 @@ impl Pane {
         }
         let from = std::mem::replace(&mut self.location, to);
         self.reveal = match (&from, &self.location) {
-            (Location::Dir(f), Location::Dir(t)) if f.parent() == Some(t.as_path()) => Some(f.clone()),
-            _ => None,
+            (Location::Dir(f), Location::Dir(t)) if f.parent() == Some(t.as_path()) => vec![f.clone()],
+            _ => Vec::new(),
         };
         self.history.push(from);
         self.enter(ctx);
@@ -159,7 +160,7 @@ impl Pane {
 
     pub fn back(&mut self, ctx: &egui::Context) {
         if let Some(to) = self.history.back(self.location.clone()) {
-            self.reveal = None;
+            self.reveal.clear();
             self.location = to;
             self.enter(ctx);
         }
@@ -167,10 +168,21 @@ impl Pane {
 
     pub fn forward(&mut self, ctx: &egui::Context) {
         if let Some(to) = self.history.forward(self.location.clone()) {
-            self.reveal = None;
+            self.reveal.clear();
             self.location = to;
             self.enter(ctx);
         }
+    }
+
+    /// Opens `dir` (or reads it again, if it is open) and selects `items` once they are listed.
+    pub fn show(&mut self, ctx: &egui::Context, dir: PathBuf, items: Vec<PathBuf>) {
+        let to = Location::Dir(dir);
+        if to != self.location || self.search.is_some() {
+            self.navigate(ctx, to);
+        } else {
+            self.refresh(ctx);
+        }
+        self.reveal = items;
     }
 
     pub fn up(&mut self, ctx: &egui::Context) {
@@ -272,11 +284,18 @@ impl Pane {
         if self.cursor.as_ref().is_some_and(|c| !present.contains(c.as_path())) {
             self.cursor = None;
         }
-        if let Some(r) = self.reveal.take() {
-            if present.contains(r.as_path()) {
-                self.select_only(r);
-            } else if self.loading {
-                self.reveal = Some(r);
+        if !self.reveal.is_empty() {
+            let found: Vec<PathBuf> = self.reveal.iter().filter(|r| present.contains(r.as_path())).cloned().collect();
+            // Waits for the rest while the folder is still being read.
+            if found.len() == self.reveal.len() || !self.loading {
+                self.reveal.clear();
+                let mut found = found.into_iter();
+                if let Some(first) = found.next() {
+                    self.select_only(first);
+                    for f in found {
+                        self.selected.insert(f);
+                    }
+                }
             }
         }
     }

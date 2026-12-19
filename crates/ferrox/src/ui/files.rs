@@ -712,16 +712,27 @@ fn remember_view_height(ui: &egui::Ui, salt: (&str, u64), h: f32) {
 
 /// The scroll offset that brings the cursor into view, if it is out of view.
 fn scroll_target(ui: &egui::Ui, pane: &mut Pane, salt: (&str, u64), row_h: f32, per_row: usize) -> Option<f32> {
-    if !std::mem::take(&mut pane.scroll_to_cursor) {
+    if !pane.scroll_to_cursor {
         return None;
     }
+    // A view not laid out yet (a new tab) can't scroll anywhere: asked again next frame, once it
+    // knows its size.
+    let Some(view_h) = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique((salt, "h")))) else {
+        ui.ctx().request_repaint();
+        return None;
+    };
+    pane.scroll_to_cursor = false;
     let row = pane.cursor.as_ref().and_then(|c| pane.row_of(c))? / per_row.max(1);
-    let view_h = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique((salt, "h")))).unwrap_or(400.0);
     let spacing = ui.spacing().item_spacing.y;
     let top = row as f32 * (row_h + spacing);
     // Where the view is, or is gliding to (the scroll area's own state isn't stored under an id
     // we can name from here, so the glide keeps the offset the area last reported).
-    let g: Glide = ui.ctx().data(|d| d.get_temp(glide_id(salt))).unwrap_or_default();
+    let mut g: Glide = ui.ctx().data(|d| d.get_temp(glide_id(salt))).unwrap_or_default();
+    // The range the area last reported may be from before this listing came in (a new tab's
+    // empty one): the rows say how far it goes now.
+    let rows = pane.visible.len().div_ceil(per_row.max(1));
+    g.end = g.end.max(rows as f32 * (row_h + spacing) - view_h);
+    ui.ctx().data_mut(|d| d.insert_temp(glide_id(salt), g));
     let current = if g.active { g.target } else { g.pos };
     if top < current {
         Some(top)

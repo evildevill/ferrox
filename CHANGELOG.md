@@ -27,6 +27,11 @@ First release.
   restarts. You can choose Later or Skip this version.
 - **Default file manager**: *Settings → Files* makes Ferrox open folders (from the desktop, other apps and
   `xdg-open`) and hands them back to the previous file manager on request.
+- **Show in folder**: as the default, Ferrox answers other apps' "Show in folder" (browser downloads,
+  Electron and portal apps) through `org.freedesktop.FileManager1`. It opens the folder in a tab, or reuses
+  the tab already showing it, then selects and scrolls to the files. The bus starts Ferrox when it isn't running.
+- A file named on the command line now opens its folder with the file selected.
+- Fixed: a new tab asked to show a file far down a folder now scrolls to it.
 - **A plainer About page**: the icon, the version, updates and links, in the same rows as the other pages.
 - **Faster with big selections**: the status line counts a selection again only when it changes,
   so dragging or box-selecting in a folder of 100,000 files keeps a frame under 7 ms.

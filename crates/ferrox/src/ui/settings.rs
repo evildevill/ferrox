@@ -335,13 +335,14 @@ fn default_manager(rows: &mut form::Rows<'_>, s: &mut Settings, queue: &mut Vec<
             Some(id) => format!("Use {} instead", ferrox_fs::default_app::display_name(id)),
             None => "Stop using Ferrox".to_string(),
         };
-        let undo = rows.row("Default file manager", Some("Ferrox opens folders: from the desktop, other apps and xdg-open"), |ui| {
+        let undo = rows.row("Default file manager", Some("Ferrox opens folders, and shows apps' files in their folders"), |ui| {
             ui.button(label).clicked()
         });
         if undo {
             match ferrox_fs::default_app::restore(back.as_deref()) {
                 Ok(()) => {
                     s.previous_file_manager = None;
+                    queue.push(Cmd::ShowInFolderService(false));
                     queue.push(Cmd::Toast("Folders open with your previous file manager again".into()));
                 }
                 Err(e) => queue.push(Cmd::Toast(format!("Couldn't change it: {e}"))),
@@ -356,12 +357,13 @@ fn default_manager(rows: &mut form::Rows<'_>, s: &mut Settings, queue: &mut Vec<
         };
         let make = rows.row("Default file manager", Some(&detail), |ui| ui.add(super::dialogs::primary(ui, "Make default")).clicked());
         if make {
-            let exe = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(ferrox_fs::update::own_exe);
+            let exe = ferrox_fs::default_app::this_program();
             match exe.ok_or_else(|| "can't tell where Ferrox is".to_string()).and_then(|e| ferrox_fs::default_app::make_default(&e)) {
                 Ok(previous) => {
                     if previous.is_some() {
                         s.previous_file_manager = previous;
                     }
+                    queue.push(Cmd::ShowInFolderService(true));
                     queue.push(Cmd::Toast("Ferrox now opens your folders".into()));
                 }
                 Err(e) => queue.push(Cmd::Toast(format!("Couldn't make Ferrox the default: {e}"))),
