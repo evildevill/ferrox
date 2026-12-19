@@ -19,7 +19,7 @@ A screenshot helps for anything visual. Check that nobody reported it already.
 ## 💡 Suggesting a feature
 
 Open an issue that starts from the problem ("I can't tell which files are hidden") before the solution.
-Look at [docs/roadmap.md](docs/roadmap.md) first: it may be planned, and the issue is the place to shape it.
+Look at [ROADMAP.md](ROADMAP.md) first: it may be planned, and the issue is the place to shape it.
 
 ## 🛠️ Building
 

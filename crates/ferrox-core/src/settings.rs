@@ -58,6 +58,8 @@ pub struct Settings {
     pub show_sidebar: bool,
     pub show_preview: bool,
     pub single_click_open: bool,
+    /// A preview card when the pointer rests on a file.
+    pub hover_preview: bool,
     pub confirm_trash: bool,
     /// Empty means "detect" (see `ferrox_fs::launch::terminal`).
     pub terminal: String,
@@ -86,6 +88,7 @@ impl Default for Settings {
             show_sidebar: true,
             show_preview: false,
             single_click_open: false,
+            hover_preview: false,
             confirm_trash: false,
             terminal: String::new(),
             restore_session: true,

@@ -136,6 +136,14 @@ impl Thumbnails {
         Thumbnails { ctx: ctx.clone(), cache: HashMap::new(), queue, done: rx, frame: 0, bytes: 0 }
     }
 
+    /// The thumbnail if it is ready, without asking for it.
+    pub fn peek(&self, path: &Path) -> Option<&Preview> {
+        match self.cache.get(path) {
+            Some((Thumb::Ready(t), _)) => Some(t),
+            _ => None,
+        }
+    }
+
     /// The thumbnail if it is ready; otherwise asks for it and returns `None` this frame.
     pub fn get(&mut self, path: &Path) -> Option<&Preview> {
         let frame = self.frame;

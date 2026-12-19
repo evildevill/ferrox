@@ -358,6 +358,28 @@ fn black(alpha: f32) -> Color32 {
     Color32::from_black_alpha((alpha * 255.0).round() as u8)
 }
 
+/// The colour of a role in highlighted code: calm, readable tones in the spirit of GitHub's light
+/// theme and One Dark, with plain text and punctuation from the palette.
+pub fn syntax(token: ferrox_core::highlight::Token, p: &Palette) -> Color32 {
+    use ferrox_core::highlight::Token::*;
+    let (light, dark) = match token {
+        Plain => return p.text,
+        Punctuation | Operator => return p.text2,
+        Comment => (0x6E7781, 0x7F8794),
+        String => (0x0A3069, 0x98C379),
+        Number | Constant => (0x0550AE, 0xD19A66),
+        Keyword => (0xCF222E, 0xC678DD),
+        Function => (0x8250DF, 0x61AFEF),
+        Type => (0x953800, 0xE5C07B),
+        Tag | Inserted => (0x116329, 0x7FBF7F),
+        Attribute => (0x0550AE, 0x56B6C2),
+        Heading | Link => return p.accent,
+        Emphasis => return p.text,
+        Deleted => (0x82071E, 0xE06C75),
+    };
+    rgb(if p.dark { dark } else { light })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

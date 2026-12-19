@@ -2,7 +2,7 @@
 
 Ferrox is a file manager for Linux desktops, written in Rust. Its model is rustyfiles (Windows/macOS):
 a file manager that **never waits on the disk**, with tabs, dual panes and a keyboard-first workflow.
-This document fixes what v0.1 must do; later versions are in [roadmap.md](roadmap.md).
+This document fixes what v0.1 must do; later versions are in [ROADMAP.md](../ROADMAP.md).
 
 ## 1. Goals
 
@@ -69,4 +69,4 @@ Nautilus/Dolphin/Thunar, and rustyfiles users who move to Linux and expect the s
 
 ## 5. Out of scope for v0.1
 Archives as folders, network locations (SFTP/SMB), cross-app file clipboard, git status column, disk usage
-treemap, i18n. See [roadmap.md](roadmap.md).
+treemap, i18n. See [ROADMAP.md](../ROADMAP.md).

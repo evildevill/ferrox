@@ -256,6 +256,9 @@ fn files(ui: &mut egui::Ui, s: &mut Settings) {
     ui.add_space(14.0);
     form::group(ui, |rows| {
         rows.row("Open items with a single click", None, |ui| form::switch(ui, &mut s.single_click_open));
+        rows.row("Preview files on hover", Some("Rest the pointer on a file to see inside it"), |ui| {
+            form::switch(ui, &mut s.hover_preview)
+        });
         rows.row("Ask before moving to the Trash", None, |ui| form::switch(ui, &mut s.confirm_trash));
         rows.row("Reopen my tabs at start", None, |ui| form::switch(ui, &mut s.restore_session));
     });

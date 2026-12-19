@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText};
+
+use super::icons::Glyph;
 use ferrox_core::pin::{self, Pin};
 use ferrox_core::rename::{CaseChange, RenameRule};
 use ferrox_core::{Entry, Location, format};
@@ -80,7 +82,7 @@ impl Dialog {
     }
 
     pub fn quick_look(ctx: &egui::Context, path: PathBuf) -> Self {
-        Dialog::QuickLook(Preview::load(ctx, path, 2048))
+        Dialog::QuickLook(Preview::quick_look(ctx, path))
     }
 
     pub fn palette() -> Self {
@@ -777,13 +779,15 @@ fn open_with(
 }
 
 fn quick_look(app: &mut FerroxApp, ctx: &egui::Context, p: &mut Preview) -> bool {
+    use super::preview::Content;
     let screen = ctx.content_rect();
-    let size = egui::vec2(screen.width() * 0.75, screen.height() * 0.78);
-    // Arrows move through the folder while the preview stays open.
+    let size = egui::vec2(screen.width() * 0.75, screen.height() * 0.8);
+    // Left and right move through the folder; up and down too, unless the content scrolls.
+    let scrolls = matches!(p.content, Content::Code(_) | Content::Pdf(_));
     let step = ctx.input(|i| {
-        if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::ArrowDown) {
+        if i.key_pressed(Key::ArrowRight) || !scrolls && i.key_pressed(Key::ArrowDown) {
             1
-        } else if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::ArrowUp) {
+        } else if i.key_pressed(Key::ArrowLeft) || !scrolls && i.key_pressed(Key::ArrowUp) {
             -1
         } else {
             0
@@ -793,101 +797,440 @@ fn quick_look(app: &mut FerroxApp, ctx: &egui::Context, p: &mut Preview) -> bool
         let pane = app.pane_mut();
         pane.move_cursor(step, false);
         if let Some(c) = pane.cursor.clone() {
-            *p = Preview::load(ctx, c, 2048);
+            *p = Preview::quick_look(ctx, c);
+        }
+    }
+    // A player's keys: K plays or pauses, J and L skip back and on, M turns the sound off.
+    if let Content::Media(pl) = &mut p.content {
+        let (k, j, l, m) = ctx.input_mut(|i| {
+            let mut c = |key| i.consume_key(egui::Modifiers::NONE, key);
+            (c(Key::K), c(Key::J), c(Key::L), c(Key::M))
+        });
+        if k {
+            pl.toggle(ctx);
+        }
+        if j || l {
+            pl.seek_by(ctx, if l { super::player::SEEK_STEP } else { -super::player::SEEK_STEP });
+        }
+        if m {
+            pl.toggle_mute(ctx);
         }
     }
     let close_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
+    let open_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
     let entry = p.path.as_ref().and_then(|path| app.pane().find(path)).cloned();
+    let place = entry.as_ref().and_then(|e| app.pane().row_of(&e.path).map(|i| (i + 1, app.pane().visible.len())));
+    let pal = super::theme::Palette::of(ctx);
+    let mut close = false;
+    let mut open_it = open_key;
     let open = modal(ctx, "quick-look", size.x, |ui| {
         ui.set_height(size.y);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(entry.as_ref().map(|e| e.name.as_str()).unwrap_or("")).strong().size(15.0));
-            if let Some(e) = &entry
-                && !e.is_dir()
-            {
-                ui.label(RichText::new(format::size(e.size)).weak());
+        // Title row: icon, name and what it is; where it is in the folder; Open and Close.
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            if let Some(e) = &entry {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                super::icons::paint_entry(ui.painter(), r, e, pal.dark);
+                ui.add_space(6.0);
             }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let name = entry.as_ref().map(|e| e.display_name().to_string()).unwrap_or_default();
+                ui.add(egui::Label::new(RichText::new(name).font(super::theme::strong(15.0)).color(pal.text)).truncate());
+                let mut sub: Vec<String> = Vec::new();
+                if let Some(e) = &entry {
+                    sub.push(if e.is_dir() { "Folder".to_string() } else { e.file_kind.label().to_string() });
+                }
+                if let Some(s) = p.summary() {
+                    sub.push(s);
+                }
+                if let Some(e) = entry.as_ref().filter(|e| !e.is_dir()) {
+                    sub.push(format::size(e.size));
+                }
+                ui.label(RichText::new(sub.join("  ·  ")).size(12.0).color(pal.text3));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if super::icons::icon_button(ui, Glyph::Close, "Close (Space or Esc)", true).clicked() {
+                    close = true;
+                }
+                if entry.as_ref().is_some_and(|e| !e.is_dir())
+                    && super::icons::icon_button(ui, Glyph::ExternalLink, "Open with the default app (Enter)", true).clicked()
+                {
+                    open_it = true;
+                }
+                if let Some((n, of)) = place {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("{n} of {of}")).size(12.0).color(pal.text3));
+                }
+            });
         });
-        ui.separator();
+        ui.add_space(10.0);
         preview::content(ui, p, entry.as_ref());
         true
     });
-    open && !close_key
+    if open_it && let Some(path) = p.path.clone() {
+        app.queue.push(Cmd::Open(vec![path]));
+        close = true;
+    }
+    open && !close_key && !close
 }
 
+/// The command palette: every command and (while searching) your places, found by a few letters.
+/// It sits in the upper third of the window, as such palettes do, so the eye finds it where the
+/// typing is. Arrow keys move the highlight (which glides) and scroll it into view; the wheel
+/// scrolls freely, and the pointer moves the highlight only when the pointer itself moves.
 fn palette(app: &mut FerroxApp, ctx: &egui::Context, query: &mut String, selected: &mut usize) -> bool {
+    use super::theme::{self, Palette};
+    use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
+
     enum Item {
         Run(Action),
         Go(PathBuf),
     }
-    let q = query.to_lowercase();
-    let mut items: Vec<(String, String, Item)> = Action::ALL
-        .iter()
-        .filter(|a| **a != Action::CommandPalette && fuzzy(&q, a.label()))
-        .map(|a| (a.label().to_string(), a.shortcut_text(), Item::Run(*a)))
-        .collect();
-    let mut places: Vec<(String, PathBuf)> = app.places.user.iter().map(|u| (u.name.to_string(), u.path.clone())).collect();
-    places.extend(
-        app.settings.bookmarks.iter().map(|b| (b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b.clone())),
-    );
-    for (name, path) in places {
-        let label = format!("Go to {name}");
-        if !q.is_empty() && fuzzy(&q, &label) {
-            items.push((label, path.display().to_string(), Item::Go(path)));
-        }
+    struct Choice {
+        label: String,
+        keys: Vec<&'static str>,
+        glyph: Glyph,
+        item: Item,
+        /// The label's characters (by index) that the query matched.
+        hits: Vec<usize>,
+        group: &'static str,
     }
-    let n = items.len();
+    enum Line {
+        Head(&'static str),
+        Choice(usize),
+    }
+    const WIDTH: f32 = 600.0;
+    const ROW: f32 = 38.0;
+    const HEAD: f32 = 30.0;
+    const LIST_MAX: f32 = 372.0;
+    const SIDE: f32 = 8.0;
+
+    let p = Palette::of(ctx);
+    let q = query.trim().to_lowercase();
+    let mut choices: Vec<Choice> = Vec::new();
+    if !q.is_empty() {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut places: Vec<(String, PathBuf)> = app.places.user.iter().map(|u| (u.name.to_string(), u.path.clone())).collect();
+        places.extend(
+            app.settings.bookmarks.iter().map(|b| (b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b.clone())),
+        );
+        let mut found: Vec<(u8, Choice)> = places
+            .into_iter()
+            .filter_map(|(name, path)| {
+                let label = format!("Go to {name}");
+                let (score, hits) = matched(&q, &label)?;
+                let glyph = if home.as_ref() == Some(&path) { Glyph::Home } else { Glyph::Folder };
+                Some((score, Choice { label, keys: Vec::new(), glyph, item: Item::Go(path), hits, group: "Places" }))
+            })
+            .collect();
+        found.sort_by_key(|f| f.0);
+        choices.extend(found.into_iter().map(|f| f.1));
+    }
+    let mut commands: Vec<(u8, Choice)> = Action::ALL
+        .iter()
+        .filter(|a| **a != Action::CommandPalette)
+        .filter_map(|a| {
+            let (score, hits) = if q.is_empty() { (0, Vec::new()) } else { matched(&q, a.label())? };
+            let group = if q.is_empty() { a.group() } else { "Commands" };
+            Some((
+                score,
+                Choice {
+                    label: a.label().to_string(),
+                    keys: a.shortcut_keys(),
+                    glyph: palette_glyph(*a),
+                    item: Item::Run(*a),
+                    hits,
+                    group,
+                },
+            ))
+        })
+        .collect();
+    // Best matches first: the label starts with the query, then a word does, then it is inside.
+    commands.sort_by_key(|c| c.0);
+    choices.extend(commands.into_iter().map(|c| c.1));
+
+    // The lines, with a heading wherever the group changes, and where each starts.
+    let mut lines: Vec<(Line, f32)> = Vec::new();
+    let mut y = 4.0;
+    let mut group = "";
+    for (i, c) in choices.iter().enumerate() {
+        if c.group != group {
+            group = c.group;
+            lines.push((Line::Head(group), y));
+            y += HEAD;
+        }
+        lines.push((Line::Choice(i), y));
+        y += ROW;
+    }
+    let content_h = y + 4.0;
+    let n = choices.len();
+
+    let salt = ("palette", 0u64);
+    let mem = egui::Id::unique("ferrox-palette");
+    let (last_query, scroll_offset, view_h): (String, f32, f32) = ctx.data(|d| d.get_temp(mem)).unwrap_or((String::new(), 0.0, LIST_MAX));
+    let mut keyed = false;
     ctx.input(|i| {
         if i.key_pressed(Key::ArrowDown) {
             *selected = (*selected + 1).min(n.saturating_sub(1));
+            keyed = true;
         }
         if i.key_pressed(Key::ArrowUp) {
             *selected = selected.saturating_sub(1);
+            keyed = true;
         }
     });
     *selected = (*selected).min(n.saturating_sub(1));
+    let row_y = |sel: usize| lines.iter().find(|l| matches!(l.0, Line::Choice(c) if c == sel)).map_or(0.0, |l| l.1);
+    // Where the list should go: to the top for a new query, just far enough to show a row the
+    // keys moved to.
+    let jump = if q != last_query {
+        Some(0.0)
+    } else if keyed && n > 0 {
+        let top = row_y(*selected);
+        // The first row of a group brings its heading along.
+        let top = if top - HEAD <= 4.0 { 0.0 } else { top };
+        if top < scroll_offset + 4.0 {
+            Some((top - 4.0).max(0.0))
+        } else if top + ROW > scroll_offset + view_h - 4.0 {
+            Some(top + ROW - view_h + 4.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let enter = ctx.input(|i| i.key_pressed(Key::Enter));
     let mut run = None;
-    let open = modal(ctx, "palette", 520.0, |ui| {
-        let r = ui.add(
+    let screen = ctx.content_rect();
+    let surface = theme::solid(p.popup, if p.dark { Color32::from_rgb(0x26, 0x26, 0x29) } else { Color32::WHITE });
+    let frame = egui::Frame::new().fill(surface).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(16)).shadow(
+        egui::epaint::Shadow { offset: [0, 18], blur: 50, spread: 0, color: Color32::from_black_alpha(if p.dark { 150 } else { 60 }) },
+    );
+    let area =
+        egui::Modal::default_area(egui::Id::unique("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, (screen.height() * 0.13).max(24.0)));
+    let backdrop = Color32::from_black_alpha(if p.dark { 110 } else { 50 });
+    let resp = egui::Modal::new(egui::Id::unique("palette")).area(area).frame(frame).backdrop_color(backdrop).show(ctx, |ui| {
+        let width = WIDTH.min(screen.width() - 48.0);
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+        // The search field: large, unframed, with a magnifier.
+        let (field, _) = ui.allocate_exact_size(vec2(width, 58.0), Sense::hover());
+        super::icons::paint_glyph(
+            ui.painter(),
+            Rect::from_center_size(pos2(field.min.x + 28.0, field.center().y), vec2(19.0, 19.0)),
+            Glyph::Search,
+            p.text3,
+        );
+        let edit = Rect::from_min_max(pos2(field.min.x + 50.0, field.min.y), pos2(field.max.x - 18.0, field.max.y));
+        let r = ui.put(
+            edit,
             egui::TextEdit::singleline(query)
-                .align(egui::Align2::LEFT_CENTER)
-                .hint_text("Type a command or a place…")
+                .frame(egui::Frame::NONE)
+                .font(theme::body(17.0))
+                .align(Align2::LEFT_CENTER)
+                .hint_text(RichText::new("Search commands and places…").color(p.text3).size(17.0))
                 .desired_width(f32::INFINITY),
         );
         r.request_focus();
         if r.changed() {
             *selected = 0;
         }
-        ui.separator();
-        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-            for (i, (label, hint, _)) in items.iter().enumerate() {
-                let resp = ui.add(
-                    egui::Button::selectable(i == *selected, label.as_str())
-                        .shortcut_text(hint.as_str())
-                        .min_size(egui::vec2(ui.available_width(), 26.0)),
-                );
-                if i == *selected {
-                    resp.scroll_to_me(None);
+        ui.painter().hline(field.x_range(), field.max.y - 0.5, Stroke::new(1.0, p.divider));
+
+        if n == 0 {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 150.0), Sense::hover());
+            let c = rect.center() - vec2(0.0, 14.0);
+            super::icons::paint_glyph(ui.painter(), Rect::from_center_size(c, vec2(30.0, 30.0)), Glyph::Search, p.text3);
+            ui.painter().text(c + vec2(0.0, 32.0), Align2::CENTER_CENTER, "No commands match", theme::strong(14.0), p.text2);
+            ui.painter().text(
+                c + vec2(0.0, 52.0),
+                Align2::CENTER_CENTER,
+                "Try fewer letters, or another word.",
+                theme::body(12.5),
+                p.text3,
+            );
+        } else {
+            let pointer_moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+            let area = super::files::smooth_area(ui, salt, jump).max_height(LIST_MAX).auto_shrink([false, true]);
+            let out = area.show(ui, |ui| {
+                let (content, _) = ui.allocate_exact_size(vec2(width, content_h), Sense::hover());
+                let top = content.min.y;
+                // The highlight glides from row to row; a new query puts it in place at once.
+                let target = row_y(*selected);
+                let glide_id = egui::Id::unique(("palette-pill", last_query == q, q.len()));
+                let pill_y = ui.ctx().animate_value_with_time(glide_id, target, 0.11);
+                let pill = Rect::from_min_size(pos2(content.min.x + SIDE, top + pill_y), vec2(width - SIDE * 2.0, ROW));
+                ui.painter().rect_filled(pill, 9.0, p.accent.gamma_multiply(if p.dark { 0.18 } else { 0.13 }));
+
+                for (line, ly) in &lines {
+                    let rect = Rect::from_min_size(
+                        pos2(content.min.x + SIDE, top + ly),
+                        vec2(width - SIDE * 2.0, if matches!(line, Line::Head(_)) { HEAD } else { ROW }),
+                    );
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    match line {
+                        Line::Head(title) => {
+                            ui.painter().text(
+                                pos2(rect.min.x + 12.0, rect.max.y - 9.0),
+                                Align2::LEFT_BOTTOM,
+                                title.to_uppercase(),
+                                theme::strong(10.5),
+                                p.text3,
+                            );
+                        }
+                        Line::Choice(i) => {
+                            let c = &choices[*i];
+                            let on = *i == *selected;
+                            let resp = ui.interact(rect, egui::Id::unique(("palette-row", *i)), Sense::click());
+                            if resp.hovered() && pointer_moved {
+                                *selected = *i;
+                            }
+                            if resp.clicked() {
+                                run = Some(*i);
+                            }
+                            let glyph_rect = Rect::from_center_size(pos2(rect.min.x + 22.0, rect.center().y), vec2(17.0, 17.0));
+                            super::icons::paint_glyph(ui.painter(), glyph_rect, c.glyph, if on { p.accent } else { p.text2 });
+                            let galley = ui.fonts_mut(|f| f.layout_job(highlighted(&c.label, &c.hits, &p)));
+                            ui.painter().galley(pos2(rect.min.x + 44.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+                            keycaps(ui, &c.keys, pos2(rect.max.x - 10.0, rect.center().y), &p);
+                        }
+                    }
                 }
-                if resp.clicked() {
-                    run = Some(i);
-                }
-            }
-        });
+            });
+            ctx.data_mut(|d| d.insert_temp(mem, (q.clone(), out.state.clamped_offset().y, out.inner_rect.height())));
+            super::files::remember_scroll(ui, salt, &out);
+        }
+        if n == 0 {
+            ctx.data_mut(|d| d.insert_temp(mem, (q.clone(), 0.0, LIST_MAX)));
+        }
+
+        // Keys to know.
+        let (foot, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        ui.painter().hline(foot.x_range(), foot.min.y + 0.5, Stroke::new(1.0, p.divider));
+        let mut x = foot.min.x + 16.0;
+        let cy = foot.center().y + 1.0;
+        for (keys, what) in [(&["↑", "↓"][..], "move"), (&["Enter"][..], "run"), (&["Esc"][..], "close")] {
+            x = keycaps_left(ui, keys, pos2(x, cy), &p) + 6.0;
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(what.to_string(), theme::body(12.0), p.text3));
+            ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.text3);
+            x += g.size().x + 18.0;
+        }
+        let count = if q.is_empty() { format::count(n, "command", "commands") } else { format::count(n, "result", "results") };
+        ui.painter().text(pos2(foot.max.x - 16.0, cy), Align2::RIGHT_CENTER, count, theme::body(12.0), p.text3);
         true
     });
+    let open = resp.inner && !resp.should_close();
     if enter && n > 0 {
         run = Some(*selected);
     }
     if let Some(i) = run {
-        match items.swap_remove(i).2 {
+        match choices.swap_remove(i).item {
             Item::Run(a) => app.queue.push(Cmd::Run(a)),
             Item::Go(p) => app.queue.push(Cmd::Go(Location::Dir(p))),
         }
         return false;
     }
     open
+}
+
+/// The palette's icon for a command: the menus' icon, or one that fits where menus have none.
+fn palette_glyph(a: Action) -> Glyph {
+    use Action::*;
+    super::menus::glyph(a).unwrap_or(match a {
+        CloseTab | Quit => Glyph::Close,
+        ReopenTab => Glyph::RestoreItem,
+        NextTab | Forward => Glyph::Forward,
+        PrevTab | Back => Glyph::Back,
+        Up => Glyph::Up,
+        Home => Glyph::Home,
+        FocusAddress => Glyph::Link,
+        Find => Glyph::Search,
+        SwitchPane => Glyph::DualPane,
+        ZoomIn => Glyph::Plus,
+        ZoomOut | ZoomReset => Glyph::ViewGrid,
+        SelectAll | InvertSelection => Glyph::Check,
+        _ => Glyph::ChevronRight,
+    })
+}
+
+/// The label with the matched letters in the accent and the semibold weight.
+fn highlighted(label: &str, hits: &[usize], p: &super::theme::Palette) -> egui::text::LayoutJob {
+    use super::theme;
+    let mut job = egui::text::LayoutJob::default();
+    for (i, ch) in label.chars().enumerate() {
+        let hit = hits.contains(&i);
+        let format = egui::TextFormat {
+            font_id: if hit { theme::strong(14.0) } else { theme::body(14.0) },
+            color: if hit { p.accent } else { p.text },
+            ..Default::default()
+        };
+        job.append(ch.encode_utf8(&mut [0; 4]), 0.0, format);
+    }
+    job
+}
+
+/// Keycaps ending at `right` (vertically centred on it).
+fn keycaps(ui: &egui::Ui, keys: &[&str], right: egui::Pos2, p: &super::theme::Palette) {
+    let widths: Vec<f32> = keys.iter().map(|k| keycap_width(ui, k)).collect();
+    let total: f32 = widths.iter().sum::<f32>() + 4.0 * keys.len().saturating_sub(1) as f32;
+    keycaps_left(ui, keys, egui::pos2(right.x - total, right.y), p);
+}
+
+fn keycap_width(ui: &egui::Ui, key: &str) -> f32 {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(key.to_string(), super::theme::body(11.5), egui::Color32::WHITE));
+    (g.size().x + 12.0).max(22.0)
+}
+
+/// Keycaps starting at `left`; returns where they end.
+fn keycaps_left(ui: &egui::Ui, keys: &[&str], left: egui::Pos2, p: &super::theme::Palette) -> f32 {
+    let mut x = left.x;
+    let fill = if p.dark { egui::Color32::from_white_alpha(14) } else { egui::Color32::from_black_alpha(9) };
+    for k in keys {
+        let w = keycap_width(ui, k);
+        let r = egui::Rect::from_min_size(egui::pos2(x, left.y - 11.0), egui::vec2(w, 22.0));
+        ui.painter().rect(r, 6.0, fill, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        // A slightly heavier lower edge, as a key has.
+        ui.painter().hline(r.x_range().expand(-4.0), r.max.y - 0.5, egui::Stroke::new(1.0, p.border));
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(k.to_string(), super::theme::body(11.5), p.text2));
+        ui.painter().galley(r.center() - g.size() / 2.0, g, p.text2);
+        x += w + 4.0;
+    }
+    x - 4.0
+}
+
+/// Whether the query matches the text, how well (0: the text starts with it; 1: a word does;
+/// 2: it is inside; 3: its letters come in order), and which characters of the text it matched.
+fn matched(query: &str, text: &str) -> Option<(u8, Vec<usize>)> {
+    if !fuzzy(query, text) {
+        return None;
+    }
+    let lower: Vec<char> = text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    let q: Vec<char> = query.chars().collect();
+    if !q.is_empty()
+        && let Some(at) = (0..lower.len().saturating_sub(q.len() - 1)).find(|&i| lower[i..].starts_with(&q))
+    {
+        let word = at == 0 || !lower[at - 1].is_alphanumeric();
+        let score = if at == 0 {
+            0
+        } else if word {
+            1
+        } else {
+            2
+        };
+        return Some((score, (at..at + q.len()).collect()));
+    }
+    let mut hits = Vec::new();
+    let mut from = 0;
+    for c in query.chars().filter(|c| !c.is_whitespace()) {
+        let i = (from..lower.len()).find(|&i| lower[i] == c)?;
+        hits.push(i);
+        from = i + 1;
+    }
+    Some((3, hits))
 }
 
 /// Every character of the query appears in order in the text ("nf" matches "New folder").

@@ -274,21 +274,57 @@ impl Action {
     pub fn shortcut_text(self) -> String {
         self.shortcuts().first().map(format_shortcut).unwrap_or_default()
     }
+
+    /// The first shortcut's keys, one by one.
+    pub fn shortcut_keys(self) -> Vec<&'static str> {
+        self.shortcuts().first().map(shortcut_keys).unwrap_or_default()
+    }
+
+    /// The group the command palette lists it under.
+    pub fn group(self) -> &'static str {
+        use Action::*;
+        match self {
+            NewTab | CloseTab | ReopenTab | NextTab | PrevTab | NewWindow | Quit => "Tabs and windows",
+            Back | Forward | Up | Home | Refresh | FocusAddress | Find => "Go",
+            ToggleHidden | ToggleDualPane | SwitchPane | ToggleSidebar | TogglePreview | ViewDetails | ViewGrid | ZoomIn | ZoomOut
+            | ZoomReset => "View",
+            SelectAll | InvertSelection => "Select",
+            CommandPalette | Settings => "Ferrox",
+            _ => "Files",
+        }
+    }
 }
 
 pub fn format_shortcut(s: &KeyboardShortcut) -> String {
-    let mut out = String::new();
+    shortcut_keys(s).join("+")
+}
+
+/// The keys of a shortcut, one by one ("Ctrl", "Shift", "T"), for drawing them as keycaps.
+pub fn shortcut_keys(s: &KeyboardShortcut) -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(4);
     if s.modifiers.ctrl || s.modifiers.command {
-        out.push_str("Ctrl+");
+        out.push("Ctrl");
     }
     if s.modifiers.alt {
-        out.push_str("Alt+");
+        out.push("Alt");
     }
     if s.modifiers.shift {
-        out.push_str("Shift+");
+        out.push("Shift");
     }
-    out.push_str(s.logical_key.symbol_or_name());
+    out.push(key_name(s.logical_key));
     out
+}
+
+/// A key's name as shown: egui names the arrows with symbols most fonts lack (⏴), so they get
+/// the plain arrows every interface font has.
+pub fn key_name(key: Key) -> &'static str {
+    match key {
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        k => k.symbol_or_name(),
+    }
 }
 
 #[cfg(test)]

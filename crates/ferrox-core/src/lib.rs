@@ -8,6 +8,7 @@
 pub mod entry;
 pub mod filter;
 pub mod format;
+pub mod highlight;
 pub mod history;
 pub mod kind;
 pub mod names;

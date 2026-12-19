@@ -11,6 +11,8 @@ pub mod devices;
 pub mod jobs;
 pub mod launch;
 pub mod listing;
+pub mod media;
+pub mod pdf;
 pub mod places;
 pub mod preview;
 pub mod props;
@@ -26,7 +28,7 @@ pub mod watch;
 #[cfg(test)]
 mod testutil;
 
-pub use sys::rename_noreplace;
+pub use sys::{die_with_parent, rename_noreplace};
 
 /// Whether `program` is an executable in `$PATH` (or an existing absolute path).
 pub fn on_path(program: &str) -> bool {

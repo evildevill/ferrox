@@ -40,7 +40,7 @@ pub struct Pane {
     pub origins: HashMap<PathBuf, PathBuf>,
     /// Indices into `entries`, filtered and sorted: what the view shows.
     pub visible: Vec<u32>,
-    pub selected: HashSet<PathBuf>,
+    pub selected: Selection,
     pub cursor: Option<PathBuf>,
     anchor: Option<PathBuf>,
     pub filter_text: String,
@@ -60,6 +60,53 @@ pub struct Pane {
     pub renaming: Option<(PathBuf, String)>,
 }
 
+/// The selected paths, counting its changes: what is worked out from a selection (the status
+/// line's count and size) is kept until it changes, not redone every frame.
+#[derive(Default, Clone)]
+pub struct Selection {
+    set: HashSet<PathBuf>,
+    rev: u64,
+}
+
+impl std::ops::Deref for Selection {
+    type Target = HashSet<PathBuf>;
+    fn deref(&self) -> &HashSet<PathBuf> {
+        &self.set
+    }
+}
+
+impl Selection {
+    /// Changes with every change to the selection.
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
+    pub fn set(&mut self, set: HashSet<PathBuf>) {
+        self.set = set;
+        self.rev += 1;
+    }
+    pub fn clear(&mut self) {
+        if !self.set.is_empty() {
+            self.set.clear();
+            self.rev += 1;
+        }
+    }
+    pub fn insert(&mut self, path: PathBuf) -> bool {
+        self.rev += 1;
+        self.set.insert(path)
+    }
+    pub fn remove(&mut self, path: &Path) -> bool {
+        self.rev += 1;
+        self.set.remove(path)
+    }
+    pub fn retain(&mut self, keep: impl FnMut(&PathBuf) -> bool) {
+        let before = self.set.len();
+        self.set.retain(keep);
+        if self.set.len() != before {
+            self.rev += 1;
+        }
+    }
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Pane {
@@ -71,7 +118,7 @@ impl Pane {
             entries: Vec::new(),
             origins: HashMap::new(),
             visible: Vec::new(),
-            selected: HashSet::new(),
+            selected: Selection::default(),
             cursor: None,
             anchor: None,
             filter_text: String::new(),
@@ -311,12 +358,13 @@ impl Pane {
     }
 
     pub fn select_all(&mut self) {
-        self.selected = self.visible.iter().map(|&i| self.entries[i as usize].path.clone()).collect();
+        self.selected.set(self.visible.iter().map(|&i| self.entries[i as usize].path.clone()).collect());
     }
 
     pub fn invert_selection(&mut self) {
         let all: HashSet<PathBuf> = self.visible.iter().map(|&i| self.entries[i as usize].path.clone()).collect();
-        self.selected = all.difference(&self.selected).cloned().collect();
+        let inverted = all.difference(&self.selected).cloned().collect();
+        self.selected.set(inverted);
     }
 
     /// Moves the cursor by `delta` rows (keyboard), selecting or extending with Shift.

@@ -3,10 +3,9 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_core::{Entry, FileKind, Location, SortKey, ViewMode, format};
-use ferrox_fs::jobs::TransferMode;
 
 use super::theme::{self, Palette, ROW_H};
-use super::{DragPaths, ViewCtx, icons, menus};
+use super::{DragPaths, ViewCtx, dnd, icons, menus};
 use crate::app::Cmd;
 use crate::pane::Pane;
 use crate::worker::Preview;
@@ -17,9 +16,10 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
         pane_header(ui, pane, v, &p);
     }
     let rect = ui.available_rect_before_wrap();
-    // The background first: rows drawn later sit on top of it and win the pointer.
-    let bg = ui.interact(rect, egui::Id::unique(("pane-bg", pane.id)), Sense::click());
-    background(ui, &bg, pane, v, &p);
+    // The background first: rows drawn later sit on top of it and win the pointer. A drag that
+    // starts on it draws a selection box.
+    let bg = ui.interact(rect, egui::Id::unique(("pane-bg", pane.id)), Sense::click_and_drag());
+    background(ui, &bg, pane, v);
 
     if let Some(err) = &pane.error {
         empty(ui, rect, &p, icons::Glyph::Info, "Can't open this folder", err);
@@ -42,6 +42,16 @@ pub fn show(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx) {
         match v.settings.view {
             ViewMode::Details => details(ui, pane, v, &p),
             ViewMode::Grid => grid(ui, pane, v, &p),
+        }
+    }
+    // Last, so a folder under the pointer takes dropped files before the view around it does.
+    if let Some(dir) = pane.dir()
+        && !dnd::claimed(ui.ctx())
+    {
+        let name = pane.title();
+        if let Some(cmd) = dnd::target(ui, &bg, bg.rect.shrink(2.0), 8.0, dnd::Glow::Outline, dir, &name).drop {
+            v.queue.push(Cmd::FocusPane(v.index));
+            v.queue.push(cmd);
         }
     }
 }
@@ -67,7 +77,13 @@ fn empty(ui: &egui::Ui, rect: Rect, p: &Palette, glyph: icons::Glyph, title: &st
     ui.painter().text(c + vec2(0.0, 68.0), Align2::CENTER_CENTER, detail, theme::body(12.5), p.text3);
 }
 
-fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
+fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut ViewCtx) {
+    if bg.drag_started()
+        && let Some(at) = ui.input(|i| i.pointer.press_origin())
+    {
+        v.queue.push(Cmd::FocusPane(v.index));
+        start_marquee(ui, pane, at);
+    }
     if bg.clicked() || bg.secondary_clicked() {
         v.queue.push(Cmd::FocusPane(v.index));
         if bg.clicked() && !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
@@ -75,18 +91,6 @@ fn background(ui: &mut egui::Ui, bg: &egui::Response, pane: &mut Pane, v: &mut V
         }
     }
     bg.context_menu(|ui| menus::background(ui, pane, v));
-    if let Some(dir) = pane.dir() {
-        if let Some(drop) = bg.dnd_release_payload::<DragPaths>() {
-            v.queue.push(transfer(ui, &drop.0, dir));
-        } else if bg.dnd_hover_payload::<DragPaths>().is_some() {
-            ui.painter().rect_stroke(bg.rect.shrink(2.0), 6.0, Stroke::new(1.5, p.accent.gamma_multiply(0.6)), StrokeKind::Inside);
-        }
-    }
-}
-
-fn transfer(ui: &egui::Ui, sources: &[std::path::PathBuf], dest: &std::path::Path) -> Cmd {
-    let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-    Cmd::Transfer { sources: sources.to_vec(), dest: dest.to_path_buf(), mode }
 }
 
 // ── details ─────────────────────────────────────────────────────────────────────────────────
@@ -135,7 +139,10 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
 
     let n = pane.visible.len();
     let scroll_id = ("rows", pane.id);
-    let jump = scroll_target(ui, pane, scroll_id, ROW_H, 1);
+    // Rows touch: no spacing, so where a row is drawn and where the scroll area counts it agree.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let pitch = ROW_H;
+    let jump = scroll_target(ui, pane, scroll_id, ROW_H, 1).or_else(|| edge_scroll(ui, pane.id, scroll_id));
     let area = smooth_area(ui, scroll_id, jump);
     let out = area.show_rows(ui, ROW_H, n, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -151,8 +158,11 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
             let icon = Rect::from_center_size(pos2(rect.min.x + PAD + 10.0, rect.center().y), vec2(20.0, 20.0));
             icons::paint_entry(&painter, icon, &entry, p.dark);
             let name_rect = Rect::from_min_max(pos2(icon.max.x + 10.0, rect.min.y), pos2(rect.min.x + cols.name - PAD, rect.max.y));
+            // The icon and the name pick the row up; a drag from the rest of it draws a box.
+            let mut grab = Rect::from_min_max(rect.min, pos2(name_rect.min.x + 24.0, rect.max.y));
             if !inline_rename(ui, pane, &entry, name_rect.expand2(vec2(4.0, -3.0)), v) {
-                cell(ui, &painter, name_rect, entry.display_name(), if dim { p.text3 } else { p.text }, theme::BODY);
+                let w = cell(ui, &painter, name_rect, entry.display_name(), if dim { p.text3 } else { p.text }, theme::BODY);
+                grab.max.x = grab.max.x.max(name_rect.min.x + w + 12.0);
             }
             let mut x = rect.min.x + cols.name;
             for c in &cols.rest {
@@ -165,11 +175,16 @@ fn details(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                 }
                 x += c.width;
             }
-            item_interaction(ui, &resp, pane, &entry, row, v);
+            item_interaction(ui, &resp, grab, pane, &entry, row, v);
         }
     });
     remember_view_height(ui, scroll_id, out.inner_rect.height());
     remember_scroll(ui, scroll_id, &out);
+    run_marquee(ui, pane, out.inner_rect, out.state.clamped_offset().y, |r| {
+        let first = (r.min.y / pitch).floor().max(0.0) as usize;
+        let last = ((r.max.y / pitch).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        (first..=last).filter(|&i| i < n && (i as f32 * pitch) < r.max.y && (i as f32 * pitch + ROW_H) > r.min.y).collect()
+    });
 }
 
 fn header(ui: &mut egui::Ui, pane_id: u64, cols: &Columns, v: &mut ViewCtx, p: &Palette) {
@@ -226,12 +241,14 @@ fn column_text(pane: &Pane, e: &Entry, title: &str) -> String {
     }
 }
 
-/// Text clipped to its cell with an ellipsis.
-fn cell(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32, size: f32) {
+/// Text clipped to its cell with an ellipsis. Returns how wide it came out.
+fn cell(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32, size: f32) -> f32 {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::body(size), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0));
     let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let w = galley.size().x;
     painter.galley(pos2(rect.min.x, rect.center().y - galley.size().y / 2.0), galley, color);
+    w
 }
 
 fn cell_right(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, text: &str, color: Color32) {
@@ -251,7 +268,8 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
     let n = pane.visible.len();
     let rows = n.div_ceil(cols);
     let scroll_id = ("tiles", pane.id);
-    let jump = scroll_target(ui, pane, scroll_id, tile_h, cols);
+    let pitch = tile_h + ui.spacing().item_spacing.y;
+    let jump = scroll_target(ui, pane, scroll_id, tile_h, cols).or_else(|| edge_scroll(ui, pane.id, scroll_id));
     let area = smooth_area(ui, scroll_id, jump);
     let out = area.show_rows(ui, tile_h, rows, |ui, range| {
         for r in range {
@@ -293,17 +311,33 @@ fn grid(ui: &mut egui::Ui, pane: &mut Pane, v: &mut ViewCtx, p: &Palette) {
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
                     painter.galley(pos2(name_rect.center().x, name_rect.min.y), galley, color);
                 }
-                item_interaction(ui, &resp, pane, &entry, row, v);
+                item_interaction(ui, &resp, rect, pane, &entry, row, v);
             }
         }
     });
     remember_view_height(ui, scroll_id, out.inner_rect.height());
     remember_scroll(ui, scroll_id, &out);
+    let left = out.inner_rect.min.x + pad;
+    run_marquee(ui, pane, out.inner_rect, out.state.clamped_offset().y, |r| {
+        let first = (r.min.y / pitch).floor().max(0.0) as usize;
+        let last = (r.max.y / pitch).floor().max(0.0) as usize;
+        let mut hits = Vec::new();
+        for line in first..=last.min(rows.saturating_sub(1)) {
+            for c in 0..cols {
+                let i = line * cols + c;
+                let tile = Rect::from_min_size(pos2(left + c as f32 * tile_w, line as f32 * pitch), vec2(tile_w, tile_h)).shrink(5.0);
+                if i < n && tile.intersects(r) {
+                    hits.push(i);
+                }
+            }
+        }
+        hits
+    });
 }
 
 // ── shared row behaviour ────────────────────────────────────────────────────────────────────
 
-/// Hover, selection (fill and accent pill), keyboard cursor and drop target, for rows and tiles.
+/// Hover, selection (fill and accent pill) and keyboard cursor, for rows and tiles.
 #[allow(clippy::too_many_arguments)]
 fn item_background(
     ui: &egui::Ui,
@@ -316,7 +350,6 @@ fn item_background(
     p: &Palette,
 ) {
     let selected = pane.selected.contains(&entry.path);
-    let drop_here = entry.is_dir() && resp.dnd_hover_payload::<DragPaths>().is_some_and(|d| !d.0.contains(&entry.path));
     let tile = v.settings.view == ViewMode::Grid;
     if selected {
         if tile {
@@ -324,13 +357,11 @@ fn item_background(
         } else {
             theme::paint_selection(ui.painter(), rect, p, v.active, joins);
         }
-    } else if resp.hovered() || drop_here {
+    } else if resp.hovered() {
         let r = if tile { rect } else { rect.shrink2(vec2(0.0, 1.0)) };
         ui.painter().rect_filled(r, if tile { theme::RADIUS_SM } else { 4 }, p.hover);
     }
-    if drop_here {
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
-    } else if pane.cursor.as_ref() == Some(&entry.path) && v.active && !selected && pane.selected.is_empty() {
+    if pane.cursor.as_ref() == Some(&entry.path) && v.active && !selected && pane.selected.is_empty() {
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, p.text3), StrokeKind::Inside);
     }
 }
@@ -339,7 +370,10 @@ fn is_cut(v: &ViewCtx, e: &Entry) -> bool {
     v.cut.is_some_and(|c| c.contains(&e.path))
 }
 
-fn item_interaction(ui: &mut egui::Ui, resp: &egui::Response, pane: &mut Pane, entry: &Entry, row: usize, v: &mut ViewCtx) {
+/// Clicks, the menu, dragging and dropping, and the hover card, for a row or tile. A drag that
+/// starts outside `grab` draws a selection box instead of picking the item up.
+#[allow(clippy::too_many_arguments)]
+fn item_interaction(ui: &mut egui::Ui, resp: &egui::Response, grab: Rect, pane: &mut Pane, entry: &Entry, row: usize, v: &mut ViewCtx) {
     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
     let any = resp.clicked() || resp.secondary_clicked() || resp.double_clicked() || resp.drag_started() || resp.middle_clicked();
     if any {
@@ -362,24 +396,49 @@ fn item_interaction(ui: &mut egui::Ui, resp: &egui::Response, pane: &mut Pane, e
     }
     resp.context_menu(|ui| menus::items(ui, pane, v));
 
-    if resp.drag_started() && !pane.selected.contains(&entry.path) {
-        pane.select_only(entry.path.clone());
-    }
-    if resp.dragged() && !pane.is_trash() {
-        resp.dnd_set_drag_payload(DragPaths(pane.selected_paths()));
-        let n = pane.selected.len();
-        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("drag-tip"), egui::PopupAnchor::Pointer).show(|ui| {
-            ui.label(format!("{} — Ctrl copies", format::count(n, "item", "items")));
-        });
-    }
-    if entry.is_dir()
-        && let Some(drop) = resp.dnd_release_payload::<DragPaths>()
-        && !drop.0.contains(&entry.path)
+    let origin = ui.input(|i| i.pointer.press_origin());
+    if resp.drag_started()
+        && let Some(at) = origin.filter(|o| !grab.contains(*o))
     {
-        v.queue.push(transfer(ui, &drop.0, &entry.path));
+        start_marquee(ui, pane, at);
+    } else if resp.drag_started() && !pane.is_trash() {
+        if !pane.selected.contains(&entry.path) {
+            pane.select_only(entry.path.clone());
+        }
+        let items = pane.selection();
+        let thumb = items.first().and_then(|e| match v.thumbs.peek(&e.path) {
+            Some(Preview::Image(t)) => Some(t.clone()),
+            _ => None,
+        });
+        dnd::begin(ui.ctx(), items.iter().take(3).map(|e| (*e).clone()).collect(), items.len(), thumb);
+        resp.dnd_set_drag_payload(DragPaths(pane.selected_paths()));
+    }
+    // A folder takes files dropped on it, and opens when they are held over it a moment.
+    if entry.is_dir() && dnd::payload(ui.ctx()).is_some() {
+        let tile = v.settings.view == ViewMode::Grid;
+        let (rect, radius) = if tile { (resp.rect, f32::from(theme::RADIUS_SM)) } else { (resp.rect.shrink2(vec2(0.0, 1.0)), 4.0) };
+        let t = dnd::target(ui, resp, rect, radius, dnd::Glow::Fill, &entry.path, entry.display_name());
+        if let Some(cmd) = t.drop {
+            v.queue.push(Cmd::FocusPane(v.index));
+            v.queue.push(cmd);
+        } else if t.ready {
+            let (wait, open) = dnd::spring(ui.ctx(), resp.id, dnd::SPRING);
+            dnd::paint_spring(ui, rect, wait);
+            if open {
+                v.queue.push(Cmd::FocusPane(v.index));
+                v.queue.push(Cmd::Go(Location::Dir(entry.path.clone())));
+            }
+        }
     }
     if let Location::Dir(_) = pane.location {
-        resp.clone().on_hover_text_at_pointer(tooltip(entry));
+        if v.settings.hover_preview {
+            // The preview card, which carries these facts too, replaces the text tooltip.
+            if resp.hovered() {
+                super::peek::hover(ui.ctx(), entry, resp.rect);
+            }
+        } else {
+            resp.clone().on_hover_text_at_pointer(tooltip(entry));
+        }
     }
 }
 
@@ -423,6 +482,113 @@ fn inline_rename(ui: &mut egui::Ui, pane: &mut Pane, entry: &Entry, rect: Rect, 
     true
 }
 
+// ── selecting with a box ────────────────────────────────────────────────────────────────────
+//
+// A drag from empty space draws a box; what it touches is selected, live, and with Ctrl or
+// Shift held it adds to what was selected before. The box is kept in content coordinates, so
+// it stretches as the view scrolls under it (which it does by itself at the top and bottom edges).
+
+#[derive(Clone)]
+struct Marquee {
+    /// Where the press was, on screen, until the view first places it in its content.
+    start: egui::Pos2,
+    origin: Option<egui::Pos2>,
+    /// What it covered last frame (first, last, how many): the selection is rebuilt only when
+    /// that changes, not every frame.
+    covered: Option<(usize, usize, usize)>,
+    base: std::sync::Arc<std::collections::HashSet<std::path::PathBuf>>,
+}
+
+fn marquee_id(pane: u64) -> egui::Id {
+    egui::Id::unique(("marquee", pane))
+}
+
+fn marquee_active(ui: &egui::Ui, pane: u64) -> bool {
+    ui.ctx().data(|d| d.get_temp::<Option<Marquee>>(marquee_id(pane)).flatten()).is_some()
+}
+
+fn start_marquee(ui: &egui::Ui, pane: &mut Pane, at: egui::Pos2) {
+    let keep = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+    let base = if keep { (*pane.selected).clone() } else { Default::default() };
+    if !keep {
+        pane.selected.clear();
+    }
+    pane.renaming = None;
+    let m = Marquee { start: at, origin: None, covered: None, base: std::sync::Arc::new(base) };
+    ui.ctx().data_mut(|d| d.insert_temp(marquee_id(pane.id), Some(m)));
+}
+
+/// Follows the pointer with the box, selects what it touches (`hits`: the rows a box in content
+/// coordinates covers) and draws it over the view.
+fn run_marquee(ui: &egui::Ui, pane: &mut Pane, view: Rect, offset: f32, hits: impl Fn(Rect) -> Vec<usize>) {
+    let id = marquee_id(pane.id);
+    let Some(mut m) = ui.ctx().data(|d| d.get_temp::<Option<Marquee>>(id).flatten()) else { return };
+    let (down, escape, pointer) = ui.input(|i| (i.pointer.primary_down(), i.key_pressed(egui::Key::Escape), i.pointer.latest_pos()));
+    if escape {
+        pane.selected.set((*m.base).clone());
+    }
+    let (Some(pointer), true, false) = (pointer, down, escape) else {
+        ui.ctx().data_mut(|d| d.remove_temp::<Option<Marquee>>(id));
+        return;
+    };
+    let to_content = |p: egui::Pos2| pos2(p.x, p.y - view.min.y + offset);
+    let origin = *m.origin.get_or_insert_with(|| to_content(m.start));
+    let area = Rect::from_two_pos(origin, to_content(pointer));
+    let rows = hits(area);
+    // Rows run in order and a box covers a block of them, so the ends and the count tell one
+    // covering from another.
+    let covered = (rows.first().copied().unwrap_or(0), rows.last().copied().unwrap_or(0), rows.len());
+    if m.covered != Some(covered) {
+        m.covered = Some(covered);
+        let mut selected = (*m.base).clone();
+        selected.extend(rows.iter().map(|&r| pane.entry(r).path.clone()));
+        if let Some(&last) = rows.last() {
+            pane.cursor = Some(pane.entry(last).path.clone());
+        }
+        pane.selected.set(selected);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, Some(m)));
+
+    let p = Palette::of(ui.ctx());
+    let shown = area.translate(vec2(0.0, view.min.y - offset));
+    let painter = ui.painter_at(view);
+    painter.rect_filled(shown, 4.0, p.accent.gamma_multiply(if p.dark { 0.16 } else { 0.10 }));
+    painter.rect_stroke(shown, 4.0, Stroke::new(1.0, p.accent.gamma_multiply(0.85)), StrokeKind::Inside);
+    ui.ctx().request_repaint();
+}
+
+/// While a box is drawn or files are dragged, the pointer near the top or bottom edge scrolls
+/// the view, faster the further in (or past) it is: a target for the glide.
+fn edge_scroll(ui: &egui::Ui, pane: u64, salt: (&str, u64)) -> Option<f32> {
+    const EDGE: f32 = 40.0;
+    const SPEED: f32 = 900.0;
+    let view = ui.available_rect_before_wrap();
+    let boxing = marquee_active(ui, pane);
+    let dragging = dnd::payload(ui.ctx()).is_some();
+    if !(boxing || dragging) || !ui.input(|i| i.pointer.primary_down()) {
+        return None;
+    }
+    let pos = ui.input(|i| i.pointer.latest_pos())?;
+    // Files dragged elsewhere (the sidebar, the tabs) leave the view where it is.
+    if dragging && !boxing && !(view.x_range().contains(pos.x) && pos.y > view.min.y - EDGE && pos.y < view.max.y + EDGE) {
+        return None;
+    }
+    let over = if pos.y < view.min.y + EDGE {
+        pos.y - (view.min.y + EDGE)
+    } else if pos.y > view.max.y - EDGE {
+        pos.y - (view.max.y - EDGE)
+    } else {
+        return None;
+    };
+    let g: Glide = ui.ctx().data(|d| d.get_temp(glide_id(salt))).unwrap_or_default();
+    if (over < 0.0 && g.pos <= 0.0) || (over > 0.0 && g.pos >= g.end) {
+        return None;
+    }
+    ui.ctx().request_repaint();
+    // The glide closes a gap in about GLIDE_TAU, so a target this far ahead moves at this speed.
+    Some(g.pos + (over / EDGE).clamp(-2.0, 2.0) * SPEED * GLIDE_TAU)
+}
+
 // ── smooth scrolling ────────────────────────────────────────────────────────────────────────
 //
 // egui eases a wheel notch over a tenth of a second, measured by the time since the last frame;
@@ -451,7 +617,7 @@ fn glide_id(salt: (&str, u64)) -> egui::Id {
 }
 
 /// A vertical scroll area whose wheel scrolling (and `jump`, a target from the keyboard) glides.
-fn smooth_area(ui: &egui::Ui, salt: (&str, u64), jump: Option<f32>) -> egui::ScrollArea {
+pub(super) fn smooth_area(ui: &egui::Ui, salt: (&str, u64), jump: Option<f32>) -> egui::ScrollArea {
     let area = egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
@@ -528,7 +694,7 @@ fn wheel_points(ui: &egui::Ui, page: f32) -> f32 {
     })
 }
 
-fn remember_scroll<R>(ui: &egui::Ui, salt: (&str, u64), out: &egui::scroll_area::ScrollAreaOutput<R>) {
+pub(super) fn remember_scroll<R>(ui: &egui::Ui, salt: (&str, u64), out: &egui::scroll_area::ScrollAreaOutput<R>) {
     let id = glide_id(salt);
     ui.ctx().data_mut(|d| {
         let mut g: Glide = d.get_temp(id).unwrap_or_default();

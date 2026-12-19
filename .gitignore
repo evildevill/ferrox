@@ -11,3 +11,5 @@
 *.AppImage
 *.snap
 *.pkg.tar.zst
+
+Next.md

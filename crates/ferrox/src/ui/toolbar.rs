@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_core::Location;
-use ferrox_fs::jobs::TransferMode;
 
-use super::DragPaths;
 use super::icons::{Glyph, icon_button, paint_glyph};
 use super::theme::{self, Palette};
 use crate::actions::Action;
@@ -232,17 +230,22 @@ fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
         if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, p.hover);
         }
-        let drop = resp.dnd_hover_payload::<DragPaths>().is_some();
-        if drop {
-            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
-        }
         ui.painter().galley(pos2(r.min.x + 6.0, r.center().y - galley.size().y / 2.0), galley, p.text);
         if resp.clicked() {
             app.queue.push(Cmd::Go(loc.clone()));
         }
-        if let (Some(drop), Location::Dir(d)) = (resp.dnd_release_payload::<DragPaths>(), loc) {
-            let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-            app.queue.push(Cmd::Transfer { sources: drop.0.clone(), dest: d.clone(), mode });
+        if let Location::Dir(d) = loc {
+            let t = super::dnd::target(&ui, &resp, r, 4.0, super::dnd::Glow::Fill, d, name);
+            if let Some(cmd) = t.drop {
+                app.queue.push(cmd);
+            } else if t.ready && i != last {
+                // Held over a folder up the path: go there.
+                let (wait, go) = super::dnd::spring(ui.ctx(), resp.id, super::dnd::SPRING);
+                super::dnd::paint_spring(&ui, r, wait);
+                if go {
+                    app.queue.push(Cmd::Go(loc.clone()));
+                }
+            }
         }
     }
     // The empty rest of the bar switches to typing, like other file managers.

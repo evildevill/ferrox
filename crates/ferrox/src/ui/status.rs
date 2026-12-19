@@ -25,12 +25,27 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
         } else {
             format::count(shown, "item", "items")
         };
-        let sel = pane.selection();
-        if !sel.is_empty() {
-            let bytes: u64 = sel.iter().map(|e| e.size).sum();
-            let dirs = sel.iter().filter(|e| e.is_dir()).count();
-            text.push_str(&format!("   ·   {} selected", sel.len()));
-            if dirs < sel.len() {
+        if !pane.selected.is_empty() {
+            // Counted again only when the selection or the folder changes: in a big folder the
+            // count walks every row, too much for every frame of a drag.
+            let key = (pane.selected.revision(), pane.entries.len(), pane.visible.len());
+            let id = egui::Id::unique(("selection-summary", pane.id));
+            // While a box sweeps over rows the selection changes every frame: then only the count
+            // (which is free), and the size once the button is let go.
+            let sweeping = ui.input(|i| i.pointer.primary_down());
+            let cached = ui.ctx().data(|d| d.get_temp::<((u64, usize, usize), (usize, u64, usize))>(id));
+            let (count, bytes, dirs) = match cached {
+                Some((k, summary)) if k == key => summary,
+                _ if sweeping => (pane.selected.len(), 0, pane.selected.len()),
+                _ => {
+                    let sel = pane.selection();
+                    let summary = (sel.len(), sel.iter().map(|e| e.size).sum(), sel.iter().filter(|e| e.is_dir()).count());
+                    ui.ctx().data_mut(|d| d.insert_temp(id, (key, summary)));
+                    summary
+                }
+            };
+            text.push_str(&format!("   ·   {count} selected"));
+            if dirs < count {
                 text.push_str(&format!(" ({})", format::size(bytes)));
             }
         }

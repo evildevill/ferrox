@@ -58,8 +58,14 @@ same ones Nautilus, Dolphin and Thunar use, so you can switch without losing any
   searched in the background, with results streaming in.
 - 📱 **Phones, USB drives and cards.** They appear in the sidebar when plugged in, with their free space;
   mount, browse and eject them from there.
-- 👁️ **Preview pane and Quick Look.** `Alt+P` shows the selected file beside the list; `Space` opens it
-  larger, and the arrow keys move through the folder.
+- 👁️ **Preview on hover.** Turn it on in Settings, then rest the pointer on a file: a card shows what
+  is inside it (the picture, a PDF's first page, a video frame, album art or the opening lines of code).
+- ✋ **Drag, drop and box select.** Drop files on any folder, tab, breadcrumb or sidebar place; hold
+  them over a folder and it opens. Drag across empty space to select with a box.
+- 🎬 **Quick Look plays and reads.** `Space` opens a file large: videos and music play (with a waveform and
+  album art), PDFs scroll page by page, and code is highlighted with line numbers. The arrow keys move
+  through the folder; `K` plays or pauses, `J`/`L` skip 10 seconds, `M` mutes. `Alt+P` shows a preview
+  pane beside the list.
 - 🚀 **Open with anything.** The default app, *Open with…* from your installed apps, or a terminal in the
   current folder (`F4`; GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, WezTerm, foot and more).
 - ⌨️ **A key for everything.** `Ctrl+Shift+P` opens a palette of every command with its shortcut, and jumps to
@@ -196,7 +202,7 @@ that can't be read is kept aside as `settings.toml.broken-<time>`, never overwri
 | [docs/architecture.md](docs/architecture.md) | Crates, threading model, data on disk |
 | [docs/locking.md](docs/locking.md) | How PIN locking works, and its limits |
 | [docs/testing.md](docs/testing.md) | Test strategy and the manual checklist |
-| [docs/roadmap.md](docs/roadmap.md) | What comes next: archives, network places, a name index |
+| [ROADMAP.md](ROADMAP.md) | What comes next: archives, network places, a name index |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
 
 ```

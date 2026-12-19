@@ -5,17 +5,29 @@ use std::path::{Path, PathBuf};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions};
 use ferrox_core::{Entry, FileKind, format};
+use ferrox_fs::media::MediaInfo;
 
+use super::code_view::CodeView;
 use super::icons;
+use super::pdf_view::PdfView;
+use super::player::{self, Player};
 use super::theme::{self, Palette};
 use crate::app::FerroxApp;
 
+/// Text shown in the preview pane, and in Quick Look.
 const TEXT_LIMIT: usize = 96 * 1024;
+const QUICK_LOOK_TEXT_LIMIT: usize = 384 * 1024;
 
 pub enum Loaded {
-    Image(ColorImage),
-    Text(String),
-    Folder { items: usize, hidden: usize },
+    /// The picture, and the file's own size in pixels when it is a picture file.
+    Image(ColorImage, Option<[u32; 2]>),
+    Code(Box<CodeView>),
+    Folder {
+        items: usize,
+        hidden: usize,
+    },
+    Pdf(Vec<(f32, f32)>),
+    Media(MediaInfo, Option<ColorImage>),
     Nothing,
 }
 
@@ -25,11 +37,13 @@ pub enum Content {
     Empty,
     Loading(Receiver<Loaded>),
     Image(TextureHandle),
-    Text(String),
+    Code(Box<CodeView>),
     Folder {
         items: usize,
         hidden: usize,
     },
+    Pdf(Box<PdfView>),
+    Media(Box<Player>),
     Nothing,
 }
 
@@ -37,29 +51,82 @@ pub enum Content {
 pub struct Preview {
     pub path: Option<PathBuf>,
     pub content: Content,
+    /// A picture file's size in pixels.
+    pub dims: Option<[u32; 2]>,
+}
+
+/// How much a preview shows: a picture and some text in the pane; pages, playback and whole
+/// files in Quick Look.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    Pane,
+    QuickLook,
 }
 
 impl Preview {
     pub fn load(ctx: &egui::Context, path: PathBuf, max_side: u32) -> Self {
+        Self::start(ctx, path, max_side, Depth::Pane)
+    }
+
+    /// Everything Quick Look can show of `path`: PDF pages, video and sound, whole texts.
+    pub fn quick_look(ctx: &egui::Context, path: PathBuf) -> Self {
+        Self::start(ctx, path, 2048, Depth::QuickLook)
+    }
+
+    fn start(ctx: &egui::Context, path: PathBuf, max_side: u32, depth: Depth) -> Self {
         let p = path.clone();
-        let rx = crate::worker::spawn(ctx, move || read(&p, max_side));
-        Preview { path: Some(path), content: Content::Loading(rx) }
+        let rx = crate::worker::spawn(ctx, move || read(&p, max_side, depth));
+        Preview { path: Some(path), content: Content::Loading(rx), dims: None }
     }
 
     /// Turns a finished load into what can be drawn (textures need the context).
     pub fn poll(&mut self, ctx: &egui::Context) {
         let Content::Loading(rx) = &self.content else { return };
         let Ok(loaded) = rx.try_recv() else { return };
+        let path = self.path.clone().unwrap_or_default();
         self.content = match loaded {
-            Loaded::Image(img) => Content::Image(ctx.load_texture("preview", img, TextureOptions::LINEAR)),
-            Loaded::Text(t) => Content::Text(t),
+            Loaded::Image(img, dims) => {
+                self.dims = dims;
+                Content::Image(ctx.load_texture("preview", img, TextureOptions::LINEAR))
+            }
+            Loaded::Code(v) => Content::Code(v),
             Loaded::Folder { items, hidden } => Content::Folder { items, hidden },
+            Loaded::Pdf(sizes) => Content::Pdf(Box::new(PdfView::new(path, sizes))),
+            Loaded::Media(info, cover) => Content::Media(Box::new(Player::new(ctx, path, info, cover))),
             Loaded::Nothing => Content::Nothing,
         };
     }
+
+    /// A line about the content for Quick Look's title: "Rust · 240 lines", "12 pages", "3:05".
+    pub fn summary(&self) -> Option<String> {
+        match &self.content {
+            Content::Code(v) => {
+                let lines = format::count(v.lines(), "line", "lines");
+                Some(match v.language() {
+                    Some(l) => format!("{l} · {lines}"),
+                    None => lines,
+                })
+            }
+            Content::Pdf(v) => Some(format::count(v.page_count(), "page", "pages")),
+            Content::Media(pl) => {
+                let i = pl.info();
+                let mut parts = Vec::new();
+                if let Some(v) = &i.video {
+                    parts.push(format!("{} × {}", v.width, v.height));
+                }
+                if i.duration > 0.0 {
+                    parts.push(player::clock(i.duration));
+                }
+                Some(parts.join(" · ")).filter(|s| !s.is_empty())
+            }
+            Content::Image(_) => self.dims.map(|[w, h]| format!("{w} × {h}")),
+            Content::Folder { items, .. } => Some(format::count(*items, "item", "items")),
+            _ => None,
+        }
+    }
 }
 
-fn read(path: &Path, max_side: u32) -> Loaded {
+fn read(path: &Path, max_side: u32, depth: Depth) -> Loaded {
     if path.is_dir() {
         return match std::fs::read_dir(path) {
             Ok(rd) => {
@@ -74,28 +141,45 @@ fn read(path: &Path, max_side: u32) -> Loaded {
     let kind = FileKind::from_name(&name);
     let ext = ferrox_core::names::split_ext(&name).1.to_lowercase();
     if kind == FileKind::Image && FileKind::is_decodable_image(&ext) {
+        let dims = image::image_dimensions(path).ok().map(|(w, h)| [w, h]);
         return ferrox_fs::preview::load_image(path, max_side)
-            .map(|i| Loaded::Image(crate::worker::to_color_image(&i)))
+            .map(|i| Loaded::Image(crate::worker::to_color_image(&i), dims))
             .unwrap_or(Loaded::Nothing);
     }
     // Text, code, and extension-less files (README, Makefile) that turn out to be text.
+    let limit = if depth == Depth::QuickLook { QUICK_LOOK_TEXT_LIMIT } else { TEXT_LIMIT };
     if (kind.is_textual() || kind == FileKind::Other)
-        && let Some(t) = ferrox_fs::preview::read_text(path, TEXT_LIMIT)
+        && let Some(t) = ferrox_fs::preview::read_text(path, limit)
     {
-        return Loaded::Text(t);
+        return Loaded::Code(Box::new(CodeView::new(&name, t)));
     }
     if kind == FileKind::Locked || !path.is_file() {
         return Loaded::Nothing;
     }
+    if depth == Depth::QuickLook {
+        if kind == FileKind::Pdf
+            && let Some(sizes) = ferrox_fs::pdf::page_sizes(path)
+        {
+            return Loaded::Pdf(sizes);
+        }
+        let tools = ferrox_fs::media::tools();
+        if matches!(kind, FileKind::Video | FileKind::Audio)
+            && tools.ffmpeg
+            && let Some(info) = ferrox_fs::media::probe(path)
+        {
+            let cover = if info.cover { ferrox_fs::media::cover(path, 512).map(|c| crate::worker::to_color_image(&c)) } else { None };
+            return Loaded::Media(info, cover);
+        }
+    }
     // PDFs, videos, album covers, fonts, office files: what the thumbnailers make.
     if let Some(img) = ferrox_fs::thumbs::thumbnail(path, max_side.min(512)) {
-        return Loaded::Image(crate::worker::to_color_image(&img));
+        return Loaded::Image(crate::worker::to_color_image(&img), None);
     }
     // An office document without a picture of itself: its text.
     if matches!(kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation)
         && let Some(t) = ferrox_fs::preview::document_text(path, TEXT_LIMIT)
     {
-        return Loaded::Text(t);
+        return Loaded::Code(Box::new(CodeView::new(&name, t)));
     }
     Loaded::Nothing
 }
@@ -103,7 +187,7 @@ fn read(path: &Path, max_side: u32) -> Loaded {
 /// Draws the content into the space available.
 pub fn content(ui: &mut egui::Ui, preview: &mut Preview, entry: Option<&Entry>) {
     preview.poll(ui.ctx());
-    match &preview.content {
+    match &mut preview.content {
         Content::Empty => {}
         Content::Loading(_) => {
             ui.centered_and_justified(|ui| ui.spinner());
@@ -114,11 +198,9 @@ pub fn content(ui: &mut egui::Ui, preview: &mut Preview, entry: Option<&Entry>) 
             let scale = (avail.x / size.x).min(avail.y / size.y).min(1.0);
             ui.vertical_centered(|ui| ui.image((tex.id(), size * scale)));
         }
-        Content::Text(t) => {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(t.as_str()).monospace().size(12.5)).selectable(true).extend());
-            });
-        }
+        Content::Code(v) => super::code_view::show(ui, v, 13.0, ("quick-look-code", 0)),
+        Content::Pdf(v) => super::pdf_view::show(ui, v, ("quick-look-pdf", 0)),
+        Content::Media(pl) => super::player::show(ui, pl),
         Content::Folder { items, hidden } => {
             big_icon(ui, entry);
             ui.vertical_centered(|ui| {
@@ -189,6 +271,11 @@ pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
         }
         facts.push(("Contains", t));
     }
+    if let Content::Code(v) = &app.preview.content
+        && let Some(l) = v.language()
+    {
+        facts.push(("Language", l.to_string()));
+    }
     facts.push(("Modified", format::date_full(entry.modified_ms)));
     if let Some(parent) = entry.path.parent() {
         facts.push(("Location", super::address::tilde(parent)));
@@ -202,12 +289,8 @@ pub fn show_pane(app: &mut FerroxApp, ui: &mut egui::Ui) {
         }
     });
 
-    if let Content::Text(t) = &app.preview.content {
+    if let Content::Code(v) = &mut app.preview.content {
         ui.add_space(12.0);
-        egui::Frame::new().fill(p.control).corner_radius(theme::RADIUS_SM).inner_margin(10).show(ui, |ui| {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(t.as_str()).monospace().size(12.0).color(p.text2)).selectable(true).extend());
-            });
-        });
+        super::code_view::show(ui, v, 12.0, ("preview-pane-code", 0));
     }
 }

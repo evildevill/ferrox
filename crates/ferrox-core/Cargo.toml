@@ -13,3 +13,4 @@ toml.workspace = true
 chrono.workspace = true
 zeroize.workspace = true
 log.workspace = true
+syntect.workspace = true

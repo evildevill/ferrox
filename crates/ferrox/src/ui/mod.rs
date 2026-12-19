@@ -12,12 +12,17 @@
 //! ```
 
 pub mod address;
+mod code_view;
 mod commandbar;
 pub mod dialogs;
+mod dnd;
 pub mod files;
 mod form;
 pub mod icons;
 pub mod menus;
+mod pdf_view;
+pub mod peek;
+mod player;
 pub mod preview;
 mod settings;
 mod sidebar;
@@ -65,6 +70,8 @@ pub fn draw(app: &mut FerroxApp, ui: &mut egui::Ui) {
         .frame(Frame::new().inner_margin(Margin { left, right: 8, top: 0, bottom: 8 }))
         .show(ui, |ui| card(app, ui, &p));
 
+    dnd::ghost(ui.ctx());
+    peek::show(app, ui.ctx());
     dialogs::show(app, ui.ctx());
     toasts(app, ui.ctx(), &p);
     paint_theme_fade(ui.ctx());

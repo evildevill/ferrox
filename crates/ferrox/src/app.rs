@@ -155,6 +155,8 @@ pub struct FerroxApp {
     pub dialog: Option<Dialog>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: Preview,
+    /// The card shown while the pointer rests on a file.
+    pub peek: crate::ui::peek::Peek,
     /// The desktop's accent and dark/light preference, read once in the background.
     pub desktop: DesktopLook,
     pub opened: crate::opened::Opened,
@@ -227,6 +229,7 @@ impl FerroxApp {
             dialog: None,
             toasts: Vec::new(),
             preview: Preview::default(),
+            peek: Default::default(),
             desktop: DesktopLook::default(),
             opened: Default::default(),
             window_title: String::new(),
@@ -355,7 +358,7 @@ impl FerroxApp {
             if let Some(dir) = pane.dir().map(Path::to_path_buf) {
                 let here: Vec<PathBuf> = finished.created.into_iter().filter(|p| p.parent() == Some(dir.as_path())).collect();
                 if !here.is_empty() {
-                    pane.selected = here.iter().cloned().collect();
+                    pane.selected.set(here.iter().cloned().collect());
                     pane.cursor = here.last().cloned();
                     pane.scroll_to_cursor = true;
                 }
@@ -1080,8 +1083,14 @@ impl FerroxApp {
                 }
             }
             QuickLook => {
-                if let Some(cursor) = self.pane().cursor.clone().or_else(|| selection.first().cloned()) {
-                    self.dialog = Some(Dialog::quick_look(ctx, cursor));
+                // The file whose hover card is up, if any (it becomes the selection, so the
+                // arrow keys go on from there); else the cursor.
+                let hovered = self.peek.showing().filter(|p| self.pane().row_of(p).is_some());
+                if let Some(path) = &hovered {
+                    self.pane_mut().select_only(path.clone());
+                }
+                if let Some(path) = hovered.or_else(|| self.pane().cursor.clone()).or_else(|| selection.first().cloned()) {
+                    self.dialog = Some(Dialog::quick_look(ctx, path));
                 }
             }
             Bookmark => {
@@ -1098,11 +1107,8 @@ impl FerroxApp {
     // ── drawing ──────────────────────────────────────────────────────────────────────────────
 
     fn title(&self) -> String {
-        let pane = self.pane();
-        match pane.dir() {
-            Some(d) => format!("{} — Ferrox", d.display()),
-            None => format!("{} — Ferrox", pane.title()),
-        }
+        // The folder's name alone, as the window list and the task switcher show it.
+        self.pane().title()
     }
 
     fn handle_external_drop(&mut self, ctx: &egui::Context) {

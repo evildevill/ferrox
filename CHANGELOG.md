@@ -4,6 +4,26 @@
 
 First release.
 
+- **Quick Look plays and reads**: videos play with a glass control bar (play, scrubber with the time
+  under the pointer, sound), music plays with its album art and a waveform you can click to seek,
+  PDFs scroll page by page (pages are drawn as they come into view and freed when far away), and
+  code is highlighted with line numbers that stay put. `K`, `J`, `L` and `M` control playback.
+  Pictures are decoded by `ffmpeg` at the size shown and follow `ffplay`'s sound clock; both stop
+  when Quick Look closes, and die with Ferrox.
+- **Preview on hover** (off by default; turn it on in Settings): resting the pointer on a file
+  shows a card with its preview and facts; `Space` then opens it in Quick Look.
+- **Drag and drop that works everywhere**: drop files on a folder, a tab, a breadcrumb or a place
+  in the sidebar. Files move within a disk and are copied to another one; `Ctrl` copies, `Shift`
+  moves. A card follows the pointer and says what letting go will do ("Move to Photos"). Hold the
+  files over a folder and it opens, over a tab and it comes forward, so they can go deeper. A
+  folder can't be dropped into itself, and `Esc` cancels a drag.
+- **Select with a box**: drag from empty space (or the blank part of a row) to select everything
+  the box touches; `Ctrl` or `Shift` adds to the selection. The view scrolls when the box reaches
+  its edge, and so it does while dragging files.
+- The window title is the folder's name, and a drive's tooltip no longer shows device paths.
+- **Faster with big selections**: the status line counts a selection again only when it changes,
+  so dragging or box-selecting in a folder of 100,000 files keeps a frame under 7 ms.
+- **Highlighted code in the preview pane**, with the language named.
 - **Smooth scrolling**: the file views glide to where the wheel (or the keyboard) sends them instead of
   jumping, at any frame rate; a click on a row after scrolling no longer jumps the view.
 - **Previews for every kind of file** in the grid and the preview pane: PDFs (first page), videos

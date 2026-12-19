@@ -4,7 +4,6 @@
 
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use ferrox_core::Theme;
-use ferrox_fs::jobs::TransferMode;
 
 use super::DragPaths;
 use super::icons::{Glyph, icon_button, paint_glyph};
@@ -132,13 +131,21 @@ fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32
     } else if resp.clicked() {
         app.queue.push(Cmd::ActivateTab(i));
     }
-    let tip = tab.pane().dir().map(|d| d.display().to_string()).unwrap_or_else(|| tab.pane().title());
-    let resp = resp.on_hover_text(tip);
-    if let (Some(payload), Some(dir)) = (resp.dnd_release_payload::<DragPaths>(), tab.pane().dir()) {
-        let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-        app.queue.push(Cmd::Transfer { sources: payload.0.clone(), dest: dir.to_path_buf(), mode });
-    } else if resp.dnd_hover_payload::<DragPaths>().is_some() {
-        ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    let title = tab.pane().title();
+    let resp = resp.on_hover_text(&title);
+    // Files held over a tab switch to it, to be dropped in its view; let go at once, they go
+    // into its folder.
+    if let Some(dir) = tab.pane().dir() {
+        let t = super::dnd::target(ui, &resp, rect, f32::from(theme::RADIUS), super::dnd::Glow::Fill, dir, &title);
+        if let Some(cmd) = t.drop {
+            app.queue.push(cmd);
+        } else if resp.dnd_hover_payload::<DragPaths>().is_some() && i != app.active_tab {
+            let (wait, switch) = super::dnd::spring(ui.ctx(), resp.id, super::dnd::SPRING_TAB);
+            super::dnd::paint_spring(ui, rect, wait);
+            if switch {
+                app.queue.push(Cmd::ActivateTab(i));
+            }
+        }
     }
 }
 

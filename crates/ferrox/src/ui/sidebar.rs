@@ -2,12 +2,9 @@
 //! drives with their free space, and the Trash, with Settings at the bottom. Every row is a drop
 //! target.
 
-use std::path::{Path, PathBuf};
-
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use ferrox_core::Location;
 use ferrox_fs::devices::Device;
-use ferrox_fs::jobs::TransferMode;
 use ferrox_fs::places::Space;
 
 use super::DragPaths;
@@ -78,14 +75,13 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
             let r = row(ui, &p, icon, &m.label, Location::Dir(m.mount_point.clone()), &current, space.and_then(usage), &mut cmds);
             let tip = match space {
                 Some(s) => format!(
-                    "{}\n{} free of {}\n{} ({})",
-                    m.mount_point.display(),
+                    "{}\n{} free of {} · {}",
+                    m.label,
                     ferrox_core::format::size(s.free),
                     ferrox_core::format::size(s.total),
-                    m.device,
                     m.fs_type
                 ),
-                None => format!("{}\n{} ({})", m.mount_point.display(), m.device, m.fs_type),
+                None => format!("{}\n{}", m.label, m.fs_type),
             };
             r.on_hover_text(tip);
         }
@@ -147,11 +143,11 @@ fn row(
     {
         cmds.push(Cmd::OpenInNewTab(d.clone()));
     }
-    if let (Some(drop), Some(dir)) = (resp.dnd_release_payload::<DragPaths>(), loc.dir()) {
-        cmds.push(drop_cmd(ui, &drop.0, dir));
-    } else if let (Some(drop), Location::Trash) = (resp.dnd_release_payload::<DragPaths>(), &loc) {
-        cmds.push(Cmd::Job(ferrox_fs::jobs::JobSpec::Trash(drop.0.clone())));
-    }
+    let drop = match &loc {
+        Location::Trash => super::dnd::trash_target(ui, &resp, resp.rect, 4.0),
+        _ => loc.dir().and_then(|dir| super::dnd::target(ui, &resp, resp.rect, 4.0, super::dnd::Glow::Fill, dir, name).drop),
+    };
+    cmds.extend(drop);
     resp
 }
 
@@ -174,9 +170,6 @@ fn detail_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let hover_drop = resp.dnd_hover_payload::<DragPaths>().is_some();
     paint_row(ui, p, rect, icon, name, selected, resp.hovered() || hover_drop, trail);
-    if hover_drop {
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
-    }
     if let Some(d) = detail {
         // Under the name: a line in words, then (for a drive) a bar as full as it is.
         let x = rect.min.x + 40.0;
@@ -246,13 +239,12 @@ fn device_row(
     }
     // Onto a device, files are copied (Shift moves): it is a different disk, and a phone is no
     // place to lose the only copy of something.
-    if let (Some(drop), Some(dir)) = (resp.dnd_release_payload::<DragPaths>(), &d.path) {
-        let mode = if ui.input(|i| i.modifiers.shift) { TransferMode::Move } else { TransferMode::Copy };
-        cmds.push(Cmd::Transfer { sources: drop.0.to_vec(), dest: dir.clone(), mode });
+    if let Some(dir) = &d.path {
+        cmds.extend(super::dnd::target(ui, &resp, resp.rect, 4.0, super::dnd::Glow::Fill, dir, &d.name).drop);
     }
 
     let tip = match &d.path {
-        Some(path) => format!("{}\n{}", d.kind.label(), path.display()),
+        Some(_) => format!("{}\n{}", d.name, d.kind.label()),
         None => format!("{}\nNot open yet: click to open it", d.kind.label()),
     };
     resp.on_hover_text(tip).context_menu(|ui| {
@@ -296,9 +288,4 @@ fn usage(s: Space) -> Option<Detail> {
 struct Detail {
     text: String,
     used: Option<f32>,
-}
-
-fn drop_cmd(ui: &egui::Ui, sources: &[PathBuf], dir: &Path) -> Cmd {
-    let mode = if ui.input(|i| i.modifiers.ctrl) { TransferMode::Copy } else { TransferMode::Move };
-    Cmd::Transfer { sources: sources.to_vec(), dest: dir.to_path_buf(), mode }
 }
