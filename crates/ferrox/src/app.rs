@@ -136,6 +136,24 @@ pub struct Places {
     ops: Vec<Receiver<DeviceDone>>,
 }
 
+impl Places {
+    /// What can be read at once, before the first scan: your folders and the fixed drives.
+    /// Connected devices take the desktop's device service a moment to list (a USB drive's
+    /// mount waits for them too, so it doesn't show under Drives and then move); they come
+    /// with the first scan.
+    fn at_start() -> Self {
+        let mounts = ferrox_fs::places::mounts()
+            .into_iter()
+            .filter(|m| !m.removable)
+            .map(|m| {
+                let space = if m.network { None } else { ferrox_fs::places::space(&m.mount_point) };
+                (m, space)
+            })
+            .collect();
+        Places { user: ferrox_fs::places::user_folders(), mounts, ..Default::default() }
+    }
+}
+
 /// The end of a mount or unmount run by a worker.
 enum DeviceDone {
     Mounted { device: Device, new_tab: bool, result: Result<PathBuf, String> },
@@ -254,7 +272,7 @@ impl FerroxApp {
             thumbs: Thumbnails::new(&ctx),
             apps: None,
             apps_rx,
-            places: Places::default(),
+            places: Places::at_start(),
             clipboard: None,
             dialog: None,
             toasts: Vec::new(),

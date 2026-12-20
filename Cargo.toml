@@ -58,9 +58,15 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 # Highlighting is many times slower unoptimized; this keeps Quick Look usable in debug builds.
 opt-level = 3
 
+[profile.dev]
+# Line numbers for backtraces, without full debug info: target/ stays a fraction of the size.
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 # Image decoding and egui are painfully slow unoptimized; our own code stays debuggable.
 opt-level = 2
+# Dependencies need no debug info at all.
+debug = false
 
 [profile.release]
 lto = "thin"
