@@ -2,6 +2,8 @@
 //! drives with their free space, and the Trash, with Settings at the bottom. Every row is a drop
 //! target.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use ferrox_core::Location;
 use ferrox_fs::devices::Device;
@@ -17,7 +19,9 @@ const ROW_H: f32 = 32.0;
 
 pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
     let p = Palette::of(ui.ctx());
-    let current = app.pane().location.clone();
+    let storage_open = app.tab().storage.is_some();
+    // On the Storage page no folder is where you are.
+    let current = if storage_open { Location::Dir(PathBuf::new()) } else { app.pane().location.clone() };
     let mut cmds = Vec::new();
     let foot = ROW_H + 10.0;
     egui::ScrollArea::vertical().max_height(ui.available_height() - foot).auto_shrink([false, false]).show(ui, |ui| {
@@ -73,6 +77,23 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
                 Glyph::Drive
             };
             let r = row(ui, &p, icon, &m.label, Location::Dir(m.mount_point.clone()), &current, space.and_then(usage), &mut cmds);
+            // The free-space line and bar: what fills this drive.
+            if space.is_some_and(|s| s.total > 0) {
+                let area = Rect::from_min_max(pos2(r.rect.min.x + 34.0, r.rect.min.y + ROW_H - 8.0), r.rect.max);
+                let a = ui.interact(area, r.id.with("usage"), Sense::click());
+                if a.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter().rect_stroke(
+                        area.shrink(1.0),
+                        theme::RADIUS_SM,
+                        Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if a.on_hover_text("See what's using the space").clicked() {
+                    cmds.push(Cmd::OpenStorage(Some(m.mount_point.clone())));
+                }
+            }
             let tip = match space {
                 Some(s) => format!(
                     "{}\n{} free of {} · {}",
@@ -87,6 +108,10 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
         }
         ui.add_space(8.0);
         row(ui, &p, Glyph::Trash, "Trash", Location::Trash, &current, None, &mut cmds);
+        let r = detail_row(ui, &p, Glyph::Storage, "Storage", storage_open, None, 0.0);
+        if r.on_hover_text("What fills your disk, what's new this week, and what can be cleaned up").clicked() {
+            cmds.push(Cmd::OpenStorage(None));
+        }
     });
 
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {

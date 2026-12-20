@@ -20,6 +20,7 @@ pub mod places;
 pub mod preview;
 pub mod props;
 pub mod search;
+pub mod storage;
 #[allow(unsafe_code)]
 mod sys;
 pub mod thumbnailers;

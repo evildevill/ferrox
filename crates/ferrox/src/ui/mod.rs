@@ -27,6 +27,7 @@ pub mod preview;
 mod settings;
 mod sidebar;
 mod status;
+pub mod storage;
 mod tabs;
 pub mod theme;
 mod toolbar;
@@ -46,6 +47,7 @@ pub struct DragPaths(pub Vec<std::path::PathBuf>);
 pub fn draw(app: &mut FerroxApp, ui: &mut egui::Ui) {
     let p = Palette::of(ui.ctx());
     let own_frame = app.own_frame;
+    files::set_scroll_speed(ui.ctx(), app.settings.scroll_speed);
     window::background(ui, &p, own_frame);
 
     egui::Panel::top("titlebar")
@@ -126,6 +128,10 @@ fn card(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette) {
     let rect = ui.max_rect();
     ui.painter().rect(rect, theme::RADIUS, p.card, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.divider);
+    if app.tab().storage.is_some() {
+        egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| storage::show(app, ui));
+        return;
+    }
 
     egui::Panel::top("commandbar")
         .frame(Frame::new().inner_margin(Margin::symmetric(8, 6)))

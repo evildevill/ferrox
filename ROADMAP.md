@@ -40,8 +40,10 @@ Tools for people with a lot of files.
 
 - ⚡ **Instant search across the disk.** A background index of file names on local drives, so typing finds a
   file anywhere in milliseconds instead of walking folders.
-- 🧮 **Disk usage.** A treemap of what fills a drive or folder, to see where the space went.
-- 👯 **Duplicate finder.** Find identical files by content and choose which copies to keep.
+- ✅ 🧮 **Disk usage.** What fills a drive or folder, by kind and by folder, and what grew this week. *(Done:
+  the Storage page.)*
+- ✅ 👯 **Duplicate finder.** Find identical files by content and choose which copies to keep. *(Done: in
+  Storage → Clean up.)*
 - 🔀 **Compare two panes** (`Shift+F2`). In dual pane, highlight files missing or newer on one side, then copy
   the differences across.
 - 🌿 **Git status column.** Modified, new and ignored badges on files inside a git repository.

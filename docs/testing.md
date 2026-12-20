@@ -70,6 +70,13 @@ Run with `FERROX_CONFIG_DIR=$(mktemp -d)` so your own settings stay untouched.
       Rename, Delete, New and Paste inside an archive say it is read-only. A 7z with encrypted names asks for
       the password; a wrong one says so. *Compress…* in each format; `unzip -t`, `7z t`, `tar -tf` accept
       them. Cancel a big extract: nothing is left, hidden or not.
+- [ ] Storage: open it from the sidebar and from a drive's free-space bar. The categories add up to the
+      total; *Last 7 days* names the folders that grew. In *Clean up*, untick one cache and delete the rest:
+      only the ticked go, and the header counts what was freed. Move a duplicate to the Trash: the kept copy
+      stays. Back, Esc or any place in the sidebar leaves the page; F5 scans again.
+- [ ] Paste a path into the address bar and the search box (`Ctrl+V`); *Copy path* then paste it in
+      another app. Start typing in a folder: the search box takes the letters.
+- [ ] Scroll a long folder with two fingers on a touchpad: it follows at once and a flick glides on.
 - [ ] Type in the search box without pressing Enter: matches from subfolders appear after a short pause.
 - [ ] Wayland and X11 sessions (`WAYLAND_DISPLAY= ferrox` forces X11/XWayland).
 - [ ] Own title bar: drag the window by the empty title bar, double-click maximises, resize from every edge and corner, the three buttons work; with "Use the system title bar" and a restart, the window manager's bar is used instead.

@@ -55,6 +55,8 @@ pub struct Settings {
     pub view: ViewMode,
     /// Grid tile size in points.
     pub grid_size: f32,
+    /// How far the wheel and touchpad scroll: 1.0 is normal.
+    pub scroll_speed: f32,
     pub show_sidebar: bool,
     pub show_preview: bool,
     pub single_click_open: bool,
@@ -97,6 +99,7 @@ impl Default for Settings {
             sort: SortSpec::default(),
             view: ViewMode::Details,
             grid_size: 96.0,
+            scroll_speed: 1.0,
             show_sidebar: true,
             show_preview: false,
             single_click_open: false,
@@ -164,6 +167,7 @@ impl Settings {
         self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 3.0) } else { 1.0 };
         self.opacity = if self.opacity.is_finite() { self.opacity.clamp(Self::MIN_OPACITY, 1.0) } else { 0.84 };
         self.grid_size = if self.grid_size.is_finite() { self.grid_size.clamp(48.0, 256.0) } else { 96.0 };
+        self.scroll_speed = if self.scroll_speed.is_finite() { self.scroll_speed.clamp(0.5, 3.0) } else { 1.0 };
         self.bookmarks.dedup();
         self
     }

@@ -258,6 +258,10 @@ fn files(ui: &mut egui::Ui, s: &mut Settings, queue: &mut Vec<Cmd>) {
         });
         rows.row("Show hidden files", None, |ui| form::switch(ui, &mut s.show_hidden));
         rows.row("Folders before files", None, |ui| form::switch(ui, &mut s.sort.folders_first));
+        rows.row("Scrolling speed", Some("For the mouse wheel and the touchpad"), |ui| {
+            let text = format!("{:.1}×", s.scroll_speed);
+            form::slider(ui, &mut s.scroll_speed, 0.5..=3.0, 0.1, &text)
+        });
     });
     ui.add_space(14.0);
     form::group(ui, |rows| {

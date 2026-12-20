@@ -94,7 +94,11 @@ fn theme_switch(ui: &mut egui::Ui, p: &Palette, rect: Rect) -> egui::Response {
 fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32, closable: bool) {
     let tab = &app.tabs[i];
     let active = i == app.active_tab;
-    let title = tab.panes.iter().map(|p| app.pane_title(p)).collect::<Vec<_>>().join("  ·  ");
+    let title = if tab.storage.is_some() {
+        "Storage".to_string()
+    } else {
+        tab.panes.iter().map(|p| app.pane_title(p)).collect::<Vec<_>>().join("  ·  ")
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_H), Sense::click());
     if active {
         theme::paint_lens(ui.painter(), rect, p, theme::RADIUS);
@@ -103,7 +107,9 @@ fn tab(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, i: usize, width: f32
     }
 
     let icon = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(15.0, 15.0));
-    let glyph = if tab.pane().is_trash() {
+    let glyph = if tab.storage.is_some() {
+        Glyph::Storage
+    } else if tab.pane().is_trash() {
         Glyph::Trash
     } else if tab.pane().archive().is_some() {
         Glyph::FileArchive

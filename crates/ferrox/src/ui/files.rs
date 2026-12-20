@@ -616,13 +616,26 @@ fn edge_scroll(ui: &egui::Ui, pane: u64, salt: (&str, u64)) -> Option<f32> {
 // Ferrox only draws when something changes, so after a pause most of a notch landed in one jump.
 // The views glide instead: the wheel (and the keyboard, through `scroll_target`) moves a target,
 // and the view eases toward it every frame, frame-rate independent, until it arrives.
+//
+// Touchpads (and mice that scroll smoothly) send small exact steps many times a second: easing
+// those only makes the view lag behind the fingers. They move the view at once, a little further
+// than they moved, and a flick carries on after the fingers lift and slows down by itself, as
+// GTK and phones do. The setting "Scrolling speed" scales both.
 
 /// How quickly the view catches up: about 95% of the way in three of these.
 const GLIDE_TAU: f32 = 0.055;
 /// Points one wheel notch scrolls, when the wheel turns slowly.
-const WHEEL_LINE: f32 = 110.0;
+const WHEEL_LINE: f32 = 170.0;
 /// A wheel spun fast goes further per notch, up to this many times as far.
-const WHEEL_BOOST: f32 = 3.0;
+const WHEEL_BOOST: f32 = 4.0;
+/// How much further than the fingers the view moves.
+const TOUCH_GAIN: f32 = 2.4;
+/// After a flick, the speed falls to a third in this long.
+const COAST_TAU: f32 = 0.33;
+/// Fingers lifted: no steps for this long.
+const LIFT: f64 = 0.06;
+/// Slower than this (points a second), a lift just stops.
+const COAST_MIN: f32 = 240.0;
 
 #[derive(Clone, Copy, Default)]
 struct Glide {
@@ -631,10 +644,23 @@ struct Glide {
     /// Where the view is and the largest offset, as the scroll area reported them last frame.
     pos: f32,
     end: f32,
+    /// The fingers' speed (points a second), and when their last step came.
+    vel: f32,
+    last_touch: f64,
+    coasting: bool,
 }
 
 fn glide_id(salt: (&str, u64)) -> egui::Id {
     egui::Id::unique((salt, "glide"))
+}
+
+fn speed_id() -> egui::Id {
+    egui::Id::unique("scroll-speed")
+}
+
+/// Sets how fast the views scroll (the setting, 1.0 is normal).
+pub fn set_scroll_speed(ctx: &egui::Context, speed: f32) {
+    ctx.data_mut(|d| d.insert_temp(speed_id(), speed.clamp(0.25, 4.0)));
 }
 
 /// A vertical scroll area whose wheel scrolling (and `jump`, a target from the keyboard) glides.
@@ -654,17 +680,26 @@ fn glide(ui: &egui::Ui, salt: (&str, u64), view: Rect, jump: Option<f32>) -> Opt
     let ctx = ui.ctx();
     let id = glide_id(salt);
     let mut g: Glide = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let speed: f32 = ctx.data(|d| d.get_temp(speed_id())).unwrap_or(1.0);
     let current = g.pos;
-    let wheel = if ui.rect_contains_pointer(view) { wheel_points(ui, view.height()) } else { 0.0 };
+    let (wheel, touch) = if ui.rect_contains_pointer(view) { wheel_points(ui, view.height()) } else { (0.0, 0.0) };
+    let (now, dt) = ui.input(|i| (i.time, i.unstable_dt.clamp(1.0 / 240.0, 1.0 / 30.0)));
+    let end = g.end.max(0.0);
+    let mut out = None;
 
     if let Some(t) = jump {
         g.target = t;
         g.active = true;
+        g.coasting = false;
+        g.vel = 0.0;
     }
     if wheel != 0.0 {
+        g.coasting = false;
+        g.vel = 0.0;
         if !g.active {
             g.target = current;
         }
+        let wheel = wheel * speed;
         // Notches that arrive while the view is still catching up in the same direction add up
         // faster: a quick spin crosses a long folder, a slow one moves a row at a time.
         let ahead = g.target - current;
@@ -672,15 +707,53 @@ fn glide(ui: &egui::Ui, salt: (&str, u64), view: Rect, jump: Option<f32>) -> Opt
         g.target += wheel * boost;
         g.active = true;
     }
-    // Dragging the scroll bar (or anything) takes over from a glide.
-    if wheel == 0.0 && jump.is_none() && ui.input(|i| i.pointer.any_down()) {
+    if touch != 0.0 {
+        // The view follows the fingers at once.
+        let d = touch * TOUCH_GAIN * speed;
+        let base = if g.active { g.target } else { current };
+        let next = (base + d).clamp(0.0, end);
+        let gap = (now - g.last_touch) as f32;
+        let step_vel = d / gap.clamp(1.0 / 240.0, 1.0 / 20.0);
+        // A fresh touch starts its speed anew; steps in a row are averaged.
+        g.vel = if gap > 0.1 || g.vel * step_vel < 0.0 { step_vel } else { g.vel * 0.6 + step_vel * 0.4 };
+        g.last_touch = now;
+        g.coasting = false;
         g.active = false;
+        g.target = next;
+        out = Some(next);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(LIFT));
+    } else if !g.coasting && g.vel != 0.0 {
+        if now - g.last_touch >= LIFT {
+            // The fingers lifted: a flick carries on.
+            g.coasting = g.vel.abs() >= COAST_MIN;
+            if !g.coasting {
+                g.vel = 0.0;
+            }
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(LIFT - (now - g.last_touch)));
+        }
     }
-    let mut out = None;
-    if g.active {
-        g.target = g.target.clamp(0.0, g.end.max(0.0));
+    // Dragging the scroll bar (or anything) takes over from a glide.
+    if wheel == 0.0 && touch == 0.0 && jump.is_none() && ui.input(|i| i.pointer.any_down()) {
+        g.active = false;
+        g.coasting = false;
+        g.vel = 0.0;
+    }
+    if g.coasting {
+        let next = (current + g.vel * dt).clamp(0.0, end);
+        g.vel *= (-dt / COAST_TAU).exp();
+        if g.vel.abs() < 20.0 || next <= 0.0 || next >= end {
+            g.coasting = false;
+            g.vel = 0.0;
+        } else {
+            ctx.request_repaint();
+        }
+        out = Some(next);
+    } else if g.active {
+        g.target = g.target.clamp(0.0, end);
         // A frame after a pause reports a long gap: count it as one frame, so the glide starts gently.
-        let dt = ui.input(|i| i.unstable_dt).clamp(1.0 / 240.0, 1.0 / 50.0);
+        let dt = dt.min(1.0 / 50.0);
         let mut next = current + (g.target - current) * (1.0 - (-dt / GLIDE_TAU).exp());
         if (g.target - next).abs() < 0.5 {
             next = g.target;
@@ -694,24 +767,25 @@ fn glide(ui: &egui::Ui, salt: (&str, u64), view: Rect, jump: Option<f32>) -> Opt
     out
 }
 
-/// What the wheel turned this frame, in points the view should move down (negative: up).
-fn wheel_points(ui: &egui::Ui, page: f32) -> f32 {
+/// What the wheel turned this frame, in points the view should move down (negative: up): from
+/// notched wheels, and from touchpads and smooth wheels, which report exact points.
+fn wheel_points(ui: &egui::Ui, page: f32) -> (f32, f32) {
     ui.input(|i| {
-        i.events
-            .iter()
-            .map(|e| match e {
-                // Ctrl+wheel is zoom, not scrolling.
-                egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command => {
-                    let d = if delta.y != 0.0 { delta.y } else { delta.x * f32::from(modifiers.shift) };
-                    -d * match unit {
-                        egui::MouseWheelUnit::Point => 1.0,
-                        egui::MouseWheelUnit::Line => WHEEL_LINE,
-                        egui::MouseWheelUnit::Page => page,
-                    }
+        let (mut wheel, mut touch) = (0.0, 0.0);
+        for e in &i.events {
+            // Ctrl+wheel is zoom, not scrolling.
+            if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = e
+                && !modifiers.command
+            {
+                let d = -if delta.y != 0.0 { delta.y } else { delta.x * f32::from(modifiers.shift) };
+                match unit {
+                    egui::MouseWheelUnit::Point => touch += d,
+                    egui::MouseWheelUnit::Line => wheel += d * WHEEL_LINE,
+                    egui::MouseWheelUnit::Page => wheel += d * page,
                 }
-                _ => 0.0,
-            })
-            .sum()
+            }
+        }
+        (wheel, touch)
     })
 }
 

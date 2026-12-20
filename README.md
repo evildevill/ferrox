@@ -55,6 +55,9 @@ same ones Nautilus, Dolphin and Thunar use, so you can switch without losing any
   never overwrites anything, and an archive with loose files gets its own folder. *Compress…* makes `.zip`,
   `.tar.gz`, `.tar.xz`, `.tar.zst` or `.7z` on every core. Password-protected archives ask once and the
   password stays in memory only. [Numbers below](#archive-speed).
+- 🧮 **Storage analyzer and cleaner.** See what fills your home folder or any drive, by kind and by folder,
+  what was added in the last 7 days and where it went, and what can go: caches, build folders, installers
+  already used, archives already extracted, duplicate files and big files untouched for months.
 - 🗑️ **The shared Trash.** The freedesktop.org Trash every other app uses: restore, delete for good, empty.
 - 🔒 **Lock with a PIN.** `Ctrl+Shift+L` seals any file or folder into one encrypted file (Argon2id and
   XChaCha20-Poly1305) that nothing in a terminal can read. Open it with the PIN to work on it in memory; it

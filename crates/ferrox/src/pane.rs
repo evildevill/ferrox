@@ -56,7 +56,6 @@ pub struct Pane {
     /// After navigating "up", select the folder we came from.
     /// Items to select once the listing has them.
     reveal: Vec<PathBuf>,
-    type_ahead: (String, Option<Instant>),
     /// Inline rename in progress: the item and the text being edited.
     pub renaming: Option<(PathBuf, String)>,
 }
@@ -131,7 +130,6 @@ impl Pane {
             listing: None,
             scroll_to_cursor: false,
             reveal: Vec::new(),
-            type_ahead: (String::new(), None),
             renaming: None,
         }
     }
@@ -432,26 +430,14 @@ impl Pane {
         self.scroll_to_cursor = true;
     }
 
-    /// Typing letters jumps to the next name starting with them (letters typed within a second
-    /// add up: "do" finds "Downloads").
-    pub fn type_ahead(&mut self, text: &str) {
-        let now = Instant::now();
-        let fresh = self.type_ahead.1.is_none_or(|t| now.duration_since(t).as_millis() > 1000);
-        if fresh {
-            self.type_ahead.0.clear();
+    /// Typing in the folder (not in a field) searches for what was typed: the folder narrows at
+    /// once, and its subfolders are searched when typing pauses (see `toolbar::search_box`).
+    pub fn type_to_search(&mut self, text: &str, sort: SortSpec, show_hidden: bool) {
+        self.filter_text.push_str(text);
+        if self.dir().is_some() {
+            self.search_due = Some(Instant::now());
         }
-        self.type_ahead.0.push_str(&text.to_lowercase());
-        self.type_ahead.1 = Some(now);
-        let prefix = self.type_ahead.0.clone();
-        let start = if fresh {
-            self.cursor.as_ref().and_then(|c| self.row_of(c)).map_or(0, |r| r + 1)
-        } else {
-            self.cursor.as_ref().and_then(|c| self.row_of(c)).unwrap_or(0)
-        };
-        let n = self.visible.len();
-        if let Some(row) = (0..n).map(|k| (start + k) % n).find(|&r| self.entry(r).name.to_lowercase().starts_with(&prefix)) {
-            self.click(row, false, false);
-        }
+        self.rebuild(sort, show_hidden);
     }
 
     pub fn title(&self) -> String {
@@ -529,11 +515,12 @@ mod tests {
     }
 
     #[test]
-    fn type_ahead_cycles() {
+    fn typing_searches() {
         let mut p = pane_with(&["apple", "banana", "berry"]);
-        p.type_ahead("b");
-        assert_eq!(p.cursor.as_deref(), Some(Path::new("/x/banana")));
-        p.type_ahead("e");
-        assert_eq!(p.cursor.as_deref(), Some(Path::new("/x/berry")));
+        p.type_to_search("b", SortSpec::default(), false);
+        p.type_to_search("e", SortSpec::default(), false);
+        assert_eq!(p.filter_text, "be");
+        assert_eq!(p.visible.len(), 1);
+        assert!(p.search_due.is_some(), "subfolders are searched once typing pauses");
     }
 }

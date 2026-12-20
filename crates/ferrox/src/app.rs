@@ -25,6 +25,7 @@ use crate::pane::Pane;
 use crate::ui;
 use crate::ui::dialogs::Dialog;
 use crate::ui::preview::Preview;
+use crate::ui::storage::StoragePage;
 use crate::worker::Thumbnails;
 
 /// What the UI asks for; run after drawing.
@@ -74,18 +75,29 @@ pub enum Cmd {
         device: Device,
         eject: bool,
     },
+    /// Show the Storage page for this place (home if none).
+    OpenStorage(Option<PathBuf>),
+    /// Ask, then move these to the Trash (or delete them for good).
+    Remove {
+        paths: Vec<PathBuf>,
+        delete: bool,
+    },
+    /// Show the folder this is in, with it selected.
+    Reveal(PathBuf),
 }
 
 pub struct Tab {
     pub panes: Vec<Pane>,
     pub active: usize,
+    /// The Storage page, shown instead of the panes while it is open.
+    pub storage: Option<StoragePage>,
 }
 
 impl Tab {
     fn new(ctx: &egui::Context, loc: Location) -> Self {
         let mut p = Pane::new(loc);
         p.refresh(ctx);
-        Tab { panes: vec![p], active: 0 }
+        Tab { panes: vec![p], active: 0, storage: None }
     }
 
     pub fn pane(&self) -> &Pane {
@@ -316,7 +328,7 @@ impl FerroxApp {
                     let mut pane = Pane::new(Location::Dir(dir.clone()));
                     pane.show(ctx, dir, items);
                     let at = (self.active_tab + 1).min(self.tabs.len());
-                    self.tabs.insert(at, Tab { panes: vec![pane], active: 0 });
+                    self.tabs.insert(at, Tab { panes: vec![pane], active: 0, storage: None });
                     self.active_tab = at;
                 }
             }
@@ -443,6 +455,14 @@ impl FerroxApp {
 
         // Jobs: progress, conflicts, results.
         let finished = self.jobs.pump();
+        if !finished.touched.is_empty() {
+            // Something was removed (or added): the Storage pages look again.
+            for t in &mut self.tabs {
+                if let Some(s) = &mut t.storage {
+                    s.recheck = true;
+                }
+            }
+        }
         for m in finished.messages {
             self.toast(m);
         }
@@ -549,19 +569,33 @@ impl FerroxApp {
         for a in fired {
             self.queue.push(Cmd::Run(a));
         }
+        if self.tab().storage.is_some() {
+            if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.tab_mut().storage = None;
+            }
+            return;
+        }
         if typing || self.pane().renaming.is_some() {
             return;
         }
         // Clipboard keys arrive as events (see actions.rs), together with the clipboard's text.
         let events = ctx.input(|i| i.events.clone());
+        let mut typed = String::new();
         for ev in events {
             match ev {
                 egui::Event::Copy => self.queue.push(Cmd::Run(Action::Copy)),
                 egui::Event::Cut => self.queue.push(Cmd::Run(Action::Cut)),
                 egui::Event::Paste(text) => self.paste(Some(&text), None),
-                egui::Event::Text(t) if !t.trim().is_empty() => self.pane_mut().type_ahead(&t),
+                // Typing in the folder searches: the search box takes the letters and the focus.
+                egui::Event::Text(t) if !t.trim().is_empty() || !typed.is_empty() => typed.push_str(&t),
                 _ => {}
             }
+        }
+        if !typed.is_empty() {
+            let (sort, hidden) = (self.settings.sort, self.settings.show_hidden);
+            self.pane_mut().type_to_search(&typed, sort, hidden);
+            self.focus_filter = true;
+            return;
         }
         let (grid, cols) = (self.settings.view == ViewMode::Grid, self.grid_columns(ctx));
         let step = if grid { cols as isize } else { 1 };
@@ -621,6 +655,7 @@ impl FerroxApp {
             Cmd::Run(a) => self.run_action(ctx, a),
             Cmd::Go(loc) => {
                 self.address_edit = None;
+                self.tab_mut().storage = None;
                 self.pane_mut().navigate(ctx, loc);
             }
             Cmd::Open(paths) => self.open(ctx, paths),
@@ -720,7 +755,30 @@ impl FerroxApp {
                     self.show_in_folder.give_up();
                 }
             }
-            Cmd::OpenDevice { device, new_tab } => self.open_device(ctx, device, new_tab),
+            Cmd::OpenDevice { device, new_tab } => {
+                if !new_tab {
+                    self.tab_mut().storage = None;
+                }
+                self.open_device(ctx, device, new_tab)
+            }
+            Cmd::OpenStorage(root) => {
+                let root = root.unwrap_or_else(home);
+                let tab = self.tab_mut();
+                if tab.storage.as_ref().is_none_or(|s| s.root != root) {
+                    tab.storage = Some(StoragePage::new(root));
+                }
+            }
+            Cmd::Remove { paths, delete } if !paths.is_empty() => {
+                self.dialog = Some(if delete { Dialog::ConfirmDelete(paths) } else { Dialog::ConfirmTrash(paths) });
+            }
+            Cmd::Remove { .. } => {}
+            Cmd::Reveal(path) => {
+                self.tab_mut().storage = None;
+                if let Some(dir) = path.parent().map(Path::to_path_buf) {
+                    self.address_edit = None;
+                    self.pane_mut().show(ctx, dir, vec![path]);
+                }
+            }
             Cmd::UnmountDevice { device, eject } => self.unmount_device(ctx, device, eject),
         }
     }
@@ -1080,6 +1138,26 @@ impl FerroxApp {
 
     fn run_action(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
+        // On the Storage page, going anywhere leaves it, and nothing acts on the hidden folder's selection.
+        if let Some(page) = &mut self.tab_mut().storage {
+            match action {
+                Back | Up => {
+                    self.tab_mut().storage = None;
+                    return;
+                }
+                Refresh => {
+                    page.rescan();
+                    return;
+                }
+                Forward | Home | Find | FocusAddress | ToggleDualPane | SwitchPane | ViewDetails | ViewGrid => {
+                    self.tab_mut().storage = None
+                }
+                SelectAll | InvertSelection | Open | OpenWith | OpenTerminal | Copy | Cut | Paste | CopyPath | Rename | Duplicate
+                | Compress | ExtractHere | Trash | DeletePermanently | NewFolder | NewFile | CopyToOtherPane | MoveToOtherPane
+                | Properties | QuickLook | Bookmark | Lock | Unlock => return,
+                _ => {}
+            }
+        }
         let selection = self.pane().selected_paths();
         let changes = matches!(
             action,

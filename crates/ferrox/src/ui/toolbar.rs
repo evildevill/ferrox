@@ -20,10 +20,11 @@ pub fn show(app: &mut FerroxApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let pane = app.pane();
+        let page = app.tab().storage.is_some();
         let (back, fwd, up) = (
-            pane.history.can_back(),
+            page || pane.history.can_back(),
             pane.history.can_forward(),
-            pane.dir().is_some_and(|d| d.parent().is_some()) || pane.archive().is_some(),
+            page || pane.dir().is_some_and(|d| d.parent().is_some()) || pane.archive().is_some(),
         );
         for (glyph, tip, enabled, action) in [
             (Glyph::Back, "Back (Alt+Left)", back, Action::Back),
@@ -86,6 +87,16 @@ fn search_box(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, width: f32) {
     }
     if focus {
         resp.request_focus();
+        // With the caret after the text, so typing that started the search carries on.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = egui::text::CCursor::new(text.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), id);
+        } else {
+            let mut state = egui::text_edit::TextEditState::default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+            state.store(ui.ctx(), id);
+        }
     }
     // Live: what is shown narrows with every key, and once typing pauses the whole folder tree is
     // searched (the search before is dropped). Enter searches at once.
@@ -156,6 +167,21 @@ pub fn resolve(text: &str, base: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn breadcrumb(app: &mut FerroxApp, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
+    if let Some(page) = &app.tab().storage {
+        // The Storage page: what it looks at. Clicking the bar types a path, which leaves it.
+        let text = format!("Storage  ›  {}", super::storage::shown(&page.root));
+        paint_glyph(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.min.x + 19.0, rect.center().y), vec2(15.0, 15.0)),
+            Glyph::Storage,
+            p.text2,
+        );
+        ui.painter().text(pos2(rect.min.x + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, text, theme::body(13.5), p.text);
+        if ui.interact(rect, egui::Id::unique("storage-crumb"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text).clicked() {
+            app.focus_address = true;
+        }
+        return;
+    }
     let pane = app.pane();
     // Inside an opened locked item the path is in memory; show it where its locked file is.
     let opened = pane.dir().and_then(|d| app.opened.containing(d)).map(|(l, i)| (l.to_path_buf(), i.to_path_buf()));

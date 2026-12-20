@@ -13,6 +13,16 @@ First release.
   `gzip`). Encrypted archives ask for the password and keep it in memory only. Turn it off with *Settings →
   Files → Open archives like folders*.
 - Fixed: pressing Enter in the New folder and Lock dialogs did nothing.
+- **Storage** (in the sidebar, or click a drive's free-space bar): what fills your home folder or a drive,
+  by kind (images, videos, apps and games, caches, build files, app data…) and by folder; what was added
+  in the last 7 days and where it went; and what can be cleaned up: the Trash, app caches, `node_modules`
+  and other build folders, installers already used, archives already extracted, duplicate files (compared
+  by content) and big files untouched for months. Review, tick and remove from there. 2.4 million files are
+  counted in about 8 seconds, on every core, staying on one disk and never following links.
+- **Typing searches**: start typing anywhere in a folder and the search box takes the letters.
+- **Faster, smoother touchpad scrolling**, with momentum after a flick, and a *Scrolling speed* setting.
+- Fixed: copying and pasting text (paths in the address bar or the search box, *Copy path*, copying files
+  to other apps) did nothing: Ferrox was built without the system clipboard.
 
 - **Quick Look plays and reads**: videos play with a glass control bar (play, scrubber with the time
   under the pointer, sound), music plays with its album art and a waveform you can click to seek,
